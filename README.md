@@ -10,18 +10,21 @@ The repository is licensed under MIT. The widget package is published as
 
 - `src/`: Rust API service, including health, utility, and project routes.
 - `crates/quickbit-engine/`: standalone Rust engine crate. It ports signal
-  normalization, validation, and deterministic enrichment (language, sentiment,
-  category, intent, and summary) with a merge boundary for future LLM providers.
+  normalization, validation, the legacy rule enrichment, and the deterministic
+  half of the active Brain stage: category, intent, technical failure detection,
+  severity, quality, confidence, keywords, entities, and impact estimates.
 - `static/`: readable widget and Iris mascot sources served by the Rust API.
 - `packages/quickbit-widget/`: universal browser loader and React/NPM package.
 
 ## Engine migration status
 
-The Rust crate now contains the deterministic fallback half of enrichment. The
-production ingestion route still queues signals to the Python worker. Provider
-calls, embeddings, clustering, case intelligence, evidence, root cause
-analysis, predictions, recommendations, and narrative generation remain in the
-Python service and have not been cut over.
+The Rust crate now contains deterministic enrichment from both Python stages,
+including `IntelligentEnrichmentStage` v3.1. The production ingestion route
+still queues signals to the Python worker. LLM calls, local model embeddings,
+clustering, case intelligence, evidence, root cause analysis, predictions,
+recommendations, and narrative generation remain in Python and have not been
+cut over. The Rust language fallback is intentionally lightweight; Python's
+`langdetect` remains authoritative until parity is reviewed.
 
 The Rust crate establishes an independently consumable domain boundary. The
 migration proceeds stage by stage while preserving the existing signal

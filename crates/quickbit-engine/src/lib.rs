@@ -5,10 +5,13 @@
 //! migrated in later phases.
 
 mod enrichment;
+mod intelligence;
 
 pub use enrichment::{combine_enrichment, enrich_with_rules, normalize_category, Enrichment};
+pub use intelligence::{process_intelligence, IntelligenceResult};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 /// Version of the Rust engine contract.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -26,6 +29,20 @@ pub struct Signal {
     pub category: Option<String>,
     pub intent: Option<String>,
     pub enrichment: Option<Enrichment>,
+    pub normalized_content: Option<String>,
+    pub signal_type: String,
+    pub failure_mode: Option<String>,
+    pub severity: String,
+    pub quality_score: f64,
+    pub semantic_confidence: f64,
+    pub keywords: Vec<String>,
+    pub entities: Vec<String>,
+    pub technical: Value,
+    pub user_impact: Value,
+    pub business_impact: Value,
+    pub enrichment_source: String,
+    pub enrichment_version: Option<String>,
+    pub metadata: Value,
 }
 
 impl Default for Signal {
@@ -46,6 +63,20 @@ impl Signal {
             category: None,
             intent: None,
             enrichment: None,
+            normalized_content: None,
+            signal_type: "unknown".to_owned(),
+            failure_mode: None,
+            severity: "low".to_owned(),
+            quality_score: 0.0,
+            semantic_confidence: 0.0,
+            keywords: Vec::new(),
+            entities: Vec::new(),
+            technical: json!({}),
+            user_impact: json!({}),
+            business_impact: json!({}),
+            enrichment_source: "none".to_owned(),
+            enrichment_version: None,
+            metadata: json!({}),
         }
     }
 }
@@ -110,6 +141,38 @@ pub fn process(mut signal: Signal) -> Signal {
         signal.intent = enrichment.intent.clone();
         signal.enrichment = Some(enrichment);
     }
+
+    let intelligence = process_intelligence(
+        &signal.content,
+        signal.category.as_deref(),
+        signal.intent.as_deref(),
+        Some(&signal.sentiment),
+        false,
+    );
+    signal.normalized_content = Some(intelligence.normalized_content.clone());
+    signal.signal_type = intelligence.signal_type.clone();
+    signal.category = intelligence.category.clone();
+    signal.intent = intelligence.intent.clone();
+    signal.sentiment = intelligence.sentiment.clone();
+    signal.severity = intelligence.severity.clone();
+    signal.failure_mode = intelligence.failure_mode.clone();
+    signal.technical = intelligence.technical.clone();
+    signal.keywords = intelligence.keywords.clone();
+    signal.entities = intelligence.entities.clone();
+    signal.quality_score = intelligence.quality_score;
+    signal.semantic_confidence = intelligence.semantic_confidence;
+    signal.user_impact = intelligence.user_impact.clone();
+    signal.business_impact = intelligence.business_impact.clone();
+    signal.enrichment_source = intelligence.enrichment_source.clone();
+    signal.enrichment_version = Some(intelligence.enrichment_version.clone());
+    signal.metadata["quickbit_enrichment"] = json!({
+        "version": intelligence.enrichment_version,
+        "signal_type": intelligence.signal_type,
+        "failure_mode": intelligence.failure_mode,
+        "quality_score": intelligence.quality_score,
+        "semantic_confidence": intelligence.semantic_confidence,
+        "source": intelligence.enrichment_source,
+    });
 
     signal
 }
