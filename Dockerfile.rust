@@ -1,0 +1,26 @@
+FROM rust:1-bookworm AS builder
+
+WORKDIR /app
+
+COPY Cargo.toml Cargo.lock ./
+COPY .cargo .cargo
+COPY src ./src
+COPY static ./static
+
+RUN cargo build --locked --release --target-dir /app/target
+
+FROM debian:bookworm-slim AS runtime
+
+WORKDIR /app
+
+COPY --from=builder /app/target/release/quickbitlive-api /usr/local/bin/quickbitlive-api
+COPY static ./static
+
+ENV QUICKBITLIVE_HOST=0.0.0.0
+ENV QUICKBITLIVE_PORT=8081
+
+EXPOSE 8081
+
+USER 10001:10001
+
+CMD ["quickbitlive-api"]

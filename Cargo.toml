@@ -1,0 +1,25 @@
+[package]
+name = "quickbitlive-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "QuickBit Live API (Rust migration)"
+
+[dependencies]
+actix-web = "4"
+actix-cors = "0.7"
+chrono = { version = "0.4", features = ["serde"] }
+dotenvy = "0.15"
+jsonwebtoken = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = {
+    version = "0.8",
+    default-features = false,
+    features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"],
+}
+tokio = { version = "1", features = ["fs", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }

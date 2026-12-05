@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+docker.env
+target/
+node_modules/
+packages/quickbit-widget/dist/
+*.log

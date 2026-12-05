@@ -1,0 +1,59 @@
+{
+  "name": "quickbit-widget",
+  "version": "0.1.13",
+  "description": "QuickBit Iris widget — AI assistant & feedback collector. Install via npm for React, Vue, Svelte, Angular or plain HTML.",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.mjs",
+      "require": "./dist/react.js"
+    }
+  },
+  "peerDependencies": {
+    "react": ">=16.8.0 || >=18.0.0 || >=19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "prepublishOnly": "npm run build",
+    "release": "node scripts/release.js",
+    "release:dry": "node scripts/release.js --dry-run"
+  },
+  "keywords": [
+    "quickbit",
+    "iris",
+    "widget",
+    "chat",
+    "assistant",
+    "feedback",
+    "ai"
+  ],
+  "license": "MIT",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NobugLabs-APIs/quickbitlive-engine.git"
+  },
+  "bugs": {
+    "url": "https://github.com/NobugLabs-APIs/quickbitlive-engine/issues"
+  },
+  "devDependencies": {
+    "terser": "^5.51.2"
+  }
+}

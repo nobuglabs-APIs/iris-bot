@@ -1,0 +1,38 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: cargo build --locked --release
+      - run: cargo fmt --manifest-path crates/quickbit-engine/Cargo.toml -- --check
+      - run: cargo build --locked --manifest-path crates/quickbit-engine/Cargo.toml --release
+
+  widget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/quickbit-widget/package-lock.json
+      - run: npm ci
+        working-directory: packages/quickbit-widget
+      - run: npm run build
+        working-directory: packages/quickbit-widget
