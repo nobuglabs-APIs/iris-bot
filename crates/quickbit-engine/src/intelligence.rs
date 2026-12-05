@@ -580,7 +580,8 @@ fn fingerprint(text: &str, mode: &str) -> String {
             .build()
             .expect("static hex regex")
     });
-    let cleaned = hex.replace_all(&number.replace_all(text, "#"), "#");
+    let with_numbers = number.replace_all(text, "#");
+    let cleaned = hex.replace_all(with_numbers.as_ref(), "#");
     format!("{mode}:{}", take_chars(&cleaned, 180))
 }
 
