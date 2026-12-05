@@ -1,18 +1,37 @@
 //! The Rust core of QuickBit Live's signal processing engine.
 //!
-//! This crate currently ports the deterministic normalization and validation
-//! stages. Enrichment, embeddings, and the downstream intelligence pipeline
-//! are being migrated in later phases.
+//! Deterministic normalization, validation, and rule-based signal enrichment
+//! are implemented here. Provider calls and downstream intelligence are being
+//! migrated in later phases.
+
+mod enrichment;
+
+pub use enrichment::{combine_enrichment, enrich_with_rules, normalize_category, Enrichment};
+
+use serde::{Deserialize, Serialize};
 
 /// Version of the Rust engine contract.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A signal at the boundary of the deterministic processing pipeline.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Signal {
     pub content: String,
     pub valid: bool,
     pub validation_errors: Vec<String>,
+    pub language: String,
+    pub sentiment: String,
+    pub summary: Option<String>,
+    pub category: Option<String>,
+    pub intent: Option<String>,
+    pub enrichment: Option<Enrichment>,
+}
+
+impl Default for Signal {
+    fn default() -> Self {
+        Self::new("")
+    }
 }
 
 impl Signal {
@@ -21,6 +40,12 @@ impl Signal {
             content: content.into(),
             valid: true,
             validation_errors: Vec::new(),
+            language: "unknown".to_owned(),
+            sentiment: "unknown".to_owned(),
+            summary: None,
+            category: None,
+            intent: None,
+            enrichment: None,
         }
     }
 }
@@ -75,7 +100,36 @@ pub fn process(mut signal: Signal) -> Signal {
     signal.content = normalize(&signal.content);
     signal.validation_errors = validate(&signal.content);
     signal.valid = signal.validation_errors.is_empty();
+
+    if signal.valid {
+        let enrichment = enrich_with_rules(&signal.content);
+        signal.language = language_contract_value(&enrichment.language);
+        signal.sentiment = sentiment_contract_value(&enrichment.sentiment);
+        signal.summary = enrichment.summary.clone();
+        signal.category = enrichment.category.clone();
+        signal.intent = enrichment.intent.clone();
+        signal.enrichment = Some(enrichment);
+    }
+
     signal
+}
+
+fn language_contract_value(language: &str) -> String {
+    match language.split(['-', '_']).next().unwrap_or_default() {
+        "en" | "pt" | "es" | "fr" => language
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("unknown")
+            .to_owned(),
+        _ => "unknown".to_owned(),
+    }
+}
+
+fn sentiment_contract_value(sentiment: &str) -> String {
+    match sentiment {
+        "positive" | "negative" | "neutral" | "mixed" => sentiment.to_owned(),
+        _ => "unknown".to_owned(),
+    }
 }
 
 fn is_punctuation(character: char) -> bool {

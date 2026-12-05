@@ -10,3 +10,6 @@ repository = "https://github.com/NobugLabs-APIs/quickbitlive-engine"
 [lib]
 name = "quickbit_engine"
 path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
