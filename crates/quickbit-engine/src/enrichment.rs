@@ -27,9 +27,9 @@ pub fn normalize_category(raw: Option<&str>) -> Option<String> {
         COARSE_CATEGORIES
             .iter()
             .find(|candidate| {
-                value == *candidate
-                    || value.contains(*candidate)
-                    || candidate.contains(value.as_str())
+                value.as_str() == **candidate
+                    || value.contains(**candidate)
+                    || (**candidate).contains(value.as_str())
             })
             .copied()
             .unwrap_or("other")
