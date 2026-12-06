@@ -10,7 +10,8 @@ The repository is licensed under MIT. The widget package is published as
 
 ## Repository contents
 
-- `src/`: Rust API service, including health, utility, and project routes.
+- `src/`: standalone Rust Engine API: engine-project provisioning, signal
+  ingestion/read endpoints, a persistent processing queue, and health routes.
 - `crates/quickbit-engine/`: standalone Rust engine crate. It ports signal
   normalization, validation, the legacy rule enrichment, and the deterministic
   half of the active Brain stage: category, intent, technical failure detection,
@@ -40,32 +41,45 @@ migration proceeds stage by stage while preserving the existing signal
 contract; the Python worker remains authoritative until each Rust stage is
 integrated and ready to replace it.
 
-The Rust API also exposes `POST /internal/engine/process` for the private
-Python worker. It requires the `x-engine-token` header, configured by
-`ENGINE_INTERNAL_TOKEN`, and returns the enriched signal fields while leaving
-ingestion IDs and project metadata to the caller. The Python worker delegates
-to it only when `QUICKBIT_RUST_ENGINE_URL` and `QUICKBIT_RUST_ENGINE_TOKEN`
-are configured; otherwise it follows the existing Python path. If the Rust
-service is unreachable or returns an invalid response, the worker falls back
-to the existing Python Brain enrichment. The existing Python pipeline and
-semantic embedding provider still run in either mode during this migration
-phase.
+The Engine API provisions an engine namespace using `POST /v1/projects` and an
+admin token. It returns a public, write-only widget key and a private read key.
+`POST /v1/signals` accepts the widget key and queues a PII-masked signal;
+`GET /v1/signals` and `GET /v1/signals/{id}` require that project's read key.
+The API owns its `engine_*` tables and applies the migrations in `migrations/`.
+Browser signal requests require an allowed `Origin`; ingestion also has a
+per-project rate limit. Case and insight read endpoints are the next API slice.
+
+Provision a project from a trusted server:
+
+```sh
+curl -X POST http://localhost:8081/v1/projects \
+  -H 'x-engine-admin-token: YOUR_ENGINE_ADMIN_TOKEN' \
+  -H 'content-type: application/json' \
+  -d '{"name":"My app","allowed_origins":["https://app.example.com"]}'
+```
+
+The response contains `engine_project_id`, `widget_key`, and `service_key`.
+Configure the widget with the public `widget_key`; keep `service_key` on a
+trusted server. Submit a signal with `x-engine-key: YOUR_WIDGET_KEY` and JSON
+fields `content`, `source`, and optional `metadata` to `/v1/signals`.
+
+`POST /internal/engine/process` remains a transitional bridge for the private
+Python worker. It requires `x-engine-token` configured by
+`ENGINE_INTERNAL_TOKEN`. The worker-side adapter is still local to the private
+repository and is opt-in; it does not define the final public integration.
 
 ## Build the Rust API
 
-Requires Rust 1.80 or later and PostgreSQL. The API uses the existing QuickBit
-Live schema and does not run migrations itself.
+Requires Rust 1.80 or later and PostgreSQL. The Engine API uses its own database
+and applies its schema migrations at startup.
 
 ```sh
 cargo build --locked --release
 ```
 
-Configure `DATABASE_URL`, `JWT_SECRET`, and optionally `JWT_ALGORITHM`,
-`EMAIL_VERIFY_REQUIRED`, `CORS_ORIGINS`, `QUICKBITLIVE_HOST`, and
-`QUICKBITLIVE_PORT`. Keep real credentials out of source control.
-For the optional ingestion bridge, configure the same secret as
-`ENGINE_INTERNAL_TOKEN` in Rust and `QUICKBIT_RUST_ENGINE_TOKEN` in the Python
-worker, and set `QUICKBIT_RUST_ENGINE_URL` to the Rust API base URL.
+Configure `ENGINE_DATABASE_URL`, `ENGINE_ADMIN_TOKEN`, `ENGINE_INTERNAL_TOKEN`,
+`CORS_ORIGINS`, `QUICKBITLIVE_HOST`, `QUICKBITLIVE_PORT`, and optionally
+`ENGINE_WORKER_CONCURRENCY`. Keep real credentials out of source control.
 
 For Rust LLM enrichment, set `IRIS_CHAT_MODEL`, `LLM_PRIMARY_PROVIDER`,
 `LLM_FALLBACK_PROVIDER`, and the provider key (`OPENROUTER_API_KEY`,
@@ -116,10 +130,10 @@ JavaScript, and React integrations.
 
 ## Compatibility and security
 
-The Rust API currently shares authentication tokens and the PostgreSQL schema
-with the existing QuickBit Live service. It is designed to run alongside that
-service during migration. Do not put production keys, database dumps, customer
-data, or local `.env` files in this repository.
+The Engine API uses engine-scoped credentials and an independent PostgreSQL
+schema. It does not require QuickBit Live user, organization, or workspace
+tables. Do not put production keys, database dumps, customer data, or local
+`.env` files in this repository.
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 [SECURITY.md](SECURITY.md).

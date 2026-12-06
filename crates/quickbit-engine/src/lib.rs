@@ -25,6 +25,7 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[serde(default)]
 pub struct Signal {
     pub content: String,
+    pub source: String,
     pub valid: bool,
     pub validation_errors: Vec<String>,
     pub language: String,
@@ -60,6 +61,7 @@ impl Signal {
     pub fn new(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
+            source: "api".to_owned(),
             valid: true,
             validation_errors: Vec::new(),
             language: "unknown".to_owned(),

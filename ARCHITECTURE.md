@@ -86,9 +86,10 @@ the engine, not a second copy of engine intelligence.
 
 ## Current repository state
 
-The Rust API under `src/` is migration scaffolding and still contains JWT
-validation and product project CRUD tied to the existing QuickBit Live schema.
-That is transitional and is not the target public architecture described
-above. The `quickbit-engine` crate and widget package are the intended reusable
-public components. The internal worker bridge is temporary migration plumbing;
-it is not the final Engine API contract.
+The Rust service now provisions engine-project namespaces, issues separate
+write/read keys, enforces project origins and an ingestion rate limit, and
+accepts queued, PII-masked signals. Signal processing is backed by the
+engine's own schema and workers. Case/insight read APIs, the independent widget
+transport, and the private product API adapter are still in progress. The
+internal worker bridge is temporary migration plumbing; it is not the final
+Engine API contract.

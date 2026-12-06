@@ -26,7 +26,7 @@ struct PingResponse {
 #[get("/")]
 async fn root() -> impl Responder {
     web::Json(RootResponse {
-        name: "QuickBit API",
+        name: "QuickBit Live Engine",
         version: "0.2.0",
         status: "running",
     })

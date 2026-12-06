@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use actix_web::{post, web, HttpRequest, HttpResponse};
 use quickbit_engine::{process_with_llm, LlmClient, Signal};
 use serde_json::{json, Value};
@@ -16,21 +17,26 @@ impl EngineRuntime {
             mode: env::var("QUICKBIT_ENRICH_LLM").unwrap_or_else(|_| "auto".to_owned()),
         })
     }
+
+    pub(crate) async fn process(&self, signal: Signal) -> Signal {
+        process_with_llm(signal, &self.mode, &self.llm).await
+    }
 }
 
 #[post("/internal/engine/process")]
 async fn process(
     request: HttpRequest,
+    config: web::Data<AppConfig>,
     runtime: web::Data<EngineRuntime>,
     payload: web::Json<Value>,
 ) -> HttpResponse {
-    let expected = env::var("ENGINE_INTERNAL_TOKEN").unwrap_or_default();
+    let expected = config.engine_internal_token.as_str();
     let supplied = request
         .headers()
         .get("x-engine-token")
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
-    if expected.is_empty() || !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
+    if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
         return HttpResponse::Unauthorized().json(json!({"detail": "Unauthorized"}));
     }
 

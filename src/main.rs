@@ -1,8 +1,6 @@
-mod auth;
 mod config;
 mod error;
 mod http;
-mod projects;
 
 use actix_cors::Cors;
 use actix_web::{middleware::DefaultHeaders, web, App, HttpResponse, HttpServer};
@@ -36,8 +34,27 @@ async fn main() -> io::Result<()> {
         })?;
 
     let pool = web::Data::new(pool);
+    sqlx::migrate!("./migrations")
+        .run(pool.get_ref())
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "engine database migration failed");
+            io::Error::other("engine database migration failed")
+        })?;
+    sqlx::query(
+        "UPDATE engine_signals SET status = 'queued', updated_at = now() \
+         WHERE status = 'processing' AND updated_at < now() - interval '10 minutes'",
+    )
+    .execute(pool.get_ref())
+    .await
+    .map_err(|_| io::Error::other("failed to recover interrupted engine signals"))?;
     let app_config = web::Data::new(config.clone());
     let engine_runtime = web::Data::new(http::EngineRuntime::from_env()?);
+    http::start_workers(
+        pool.get_ref().clone(),
+        engine_runtime.clone(),
+        config.worker_concurrency,
+    );
     let cors_origins = config.cors_origins.clone();
     let host = config.host;
     let port = config.port;
@@ -79,7 +96,6 @@ async fn main() -> io::Result<()> {
             )
             .wrap(cors)
             .configure(http::configure)
-            .configure(projects::configure)
     })
     .bind((host.as_str(), port))?
     .run()

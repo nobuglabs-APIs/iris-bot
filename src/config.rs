@@ -1,13 +1,12 @@
-use jsonwebtoken::Algorithm;
 use std::{env, io, path::Path};
 use url::Url;
 
 #[derive(Clone)]
 pub struct AppConfig {
     pub database_url: String,
-    pub jwt_secret: String,
-    pub jwt_algorithm: Algorithm,
-    pub email_verify_required: bool,
+    pub engine_admin_token: String,
+    pub engine_internal_token: String,
+    pub worker_concurrency: usize,
     pub cors_origins: Vec<String>,
     pub host: String,
     pub port: u16,
@@ -20,12 +19,19 @@ impl AppConfig {
                 .map_err(|_| io::Error::other("failed to load the .env configuration"))?;
         }
 
-        let database_url = required_env("DATABASE_URL")?;
-        let jwt_secret = required_env("JWT_SECRET")?;
-        let jwt_algorithm = parse_jwt_algorithm(&env_or("JWT_ALGORITHM", "HS256")?)?;
-        let email_verify_required = env_or("EMAIL_VERIFY_REQUIRED", "true")?
-            .parse::<bool>()
-            .map_err(|_| io::Error::other("EMAIL_VERIFY_REQUIRED must be true or false"))?;
+        let database_url = required_env("ENGINE_DATABASE_URL")?;
+        let engine_admin_token = required_env("ENGINE_ADMIN_TOKEN")?;
+        let engine_internal_token = required_env("ENGINE_INTERNAL_TOKEN")?;
+        let worker_concurrency = env_or("ENGINE_WORKER_CONCURRENCY", "4")?
+            .parse::<usize>()
+            .map_err(|_| {
+                io::Error::other("ENGINE_WORKER_CONCURRENCY must be a positive integer")
+            })?;
+        if !(1..=32).contains(&worker_concurrency) {
+            return Err(io::Error::other(
+                "ENGINE_WORKER_CONCURRENCY must be between 1 and 32",
+            ));
+        }
         let cors_origins = env_or("CORS_ORIGINS", "*")?
             .split(',')
             .map(str::trim)
@@ -45,9 +51,9 @@ impl AppConfig {
 
         Ok(Self {
             database_url: normalize_database_url(&database_url)?,
-            jwt_secret,
-            jwt_algorithm,
-            email_verify_required,
+            engine_admin_token,
+            engine_internal_token,
+            worker_concurrency,
             cors_origins,
             host: env_or("QUICKBITLIVE_HOST", "0.0.0.0")?,
             port,
@@ -73,28 +79,18 @@ fn env_or(key: &str, default: &str) -> io::Result<String> {
     }
 }
 
-fn parse_jwt_algorithm(value: &str) -> io::Result<Algorithm> {
-    match value {
-        "HS256" => Ok(Algorithm::HS256),
-        "HS384" => Ok(Algorithm::HS384),
-        "HS512" => Ok(Algorithm::HS512),
-        _ => Err(io::Error::other(
-            "JWT_ALGORITHM must be HS256, HS384, or HS512",
-        )),
-    }
-}
-
 fn normalize_database_url(value: &str) -> io::Result<String> {
-    let mut url = Url::parse(value).map_err(|_| io::Error::other("DATABASE_URL is invalid"))?;
+    let mut url =
+        Url::parse(value).map_err(|_| io::Error::other("ENGINE_DATABASE_URL is invalid"))?;
 
     if url.scheme() == "postgresql+asyncpg" {
         url.set_scheme("postgresql")
-            .map_err(|_| io::Error::other("DATABASE_URL has an unsupported scheme"))?;
+            .map_err(|_| io::Error::other("ENGINE_DATABASE_URL has an unsupported scheme"))?;
     }
 
     if !matches!(url.scheme(), "postgres" | "postgresql") {
         return Err(io::Error::other(
-            "DATABASE_URL must use a PostgreSQL URL scheme",
+            "ENGINE_DATABASE_URL must use a PostgreSQL URL scheme",
         ));
     }
 
@@ -145,11 +141,5 @@ mod tests {
     #[test]
     fn rejects_non_postgres_database_urls() {
         assert!(normalize_database_url("sqlite://local.db").is_err());
-    }
-
-    #[test]
-    fn accepts_supported_hmac_jwt_algorithms_only() {
-        assert!(parse_jwt_algorithm("HS256").is_ok());
-        assert!(parse_jwt_algorithm("RS256").is_err());
     }
 }

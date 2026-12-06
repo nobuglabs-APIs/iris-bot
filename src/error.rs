@@ -5,6 +5,7 @@ use std::fmt;
 pub enum ApiError {
     Unauthorized(String),
     Forbidden(String),
+    TooManyRequests(String),
     NotFound(String),
     Unprocessable(String),
     Internal(sqlx::Error),
@@ -21,6 +22,7 @@ impl fmt::Display for ApiError {
         match self {
             Self::Unauthorized(detail)
             | Self::Forbidden(detail)
+            | Self::TooManyRequests(detail)
             | Self::NotFound(detail)
             | Self::Unprocessable(detail) => formatter.write_str(detail),
             Self::Internal(_) => formatter.write_str("Internal server error"),
@@ -33,6 +35,7 @@ impl ResponseError for ApiError {
         match self {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
