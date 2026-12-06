@@ -76,8 +76,14 @@ idempotently with `POST /v1/projects/{engine_project_id}/widget-key` (body:
 `DELETE /v1/projects/{engine_project_id}`. A trusted control plane can atomically
 delete up to 1000 projects with `POST /v1/projects/batch` and body
 `{"engine_project_ids":["..."]}`. These lifecycle routes require the admin
-token; widget-key replacement revokes previous widget-write keys and never
-returns a service key.
+token. To restore a lost service key, an admin can call
+`POST /v1/projects/{engine_project_id}/service-key` with
+`{"service_key":"qbe_live_<32hex>_<32hex>"}`. The control plane generates
+and retains that candidate key, then submits it over the authenticated server
+connection. Replacement is transactional and idempotent: it revokes prior
+service keys, restores only `signals:read` and `intelligence:read`, leaves
+widget keys untouched, and never returns the service key. Widget-key
+replacement similarly revokes previous widget-write keys.
 Configure the widget with the public `widget_key`; keep `service_key` on a
 trusted server. Submit a signal with `x-engine-key: YOUR_WIDGET_KEY` and JSON
 fields `content`, `source`, and optional `metadata` to `/v1/signals`.

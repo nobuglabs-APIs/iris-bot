@@ -38,7 +38,7 @@ Leia este arquivo antes de alterar este repositório.
 ## Estado de migração registrado em 2026-12-06
 
 - API independente de Engine projects: provisão por `/v1/projects`, chave pública de escrita, chave privada de leitura/serviço, validação de origem e ingestão assíncrona de sinais estão implementadas em Rust.
-- As rotas administrativas também atualizam nome/origens, substituem a chave pública do widget de forma idempotente e excluem projetos individualmente ou em lote; nunca devolver service keys nas respostas de recuperação.
+- As rotas administrativas também atualizam nome/origens, substituem a chave pública do widget e a service key de forma idempotente e excluem projetos individualmente ou em lote. A substituição da service key recebe uma chave gerada pelo control plane, revoga somente chaves com exatamente `signals:read` + `intelligence:read`, mantém as chaves do widget intactas e nunca devolve o segredo na resposta.
 - Provisioning aceita `create_service_key:false` para integrações que só precisam de escrita pelo widget; manter `true` como default compatível para consumidores standalone.
 - O crate Rust cobre validação/enrichment determinístico e partes do processamento Brain; workers de fila também estão em Rust.
 - O worker Rust faz clustering por centróide com threshold configurável (default `0.35`) e persiste CaseSummary determinístico. A Engine tem leituras project-scoped de clusters/cases e projeções determinísticas de insights/recomendações; não há ainda rich CaseIntelligence, previsão, narrativa LLM ou score breakdown calibrado. Decisões e processamento mais amplo continuam no pipeline Python legado da API.

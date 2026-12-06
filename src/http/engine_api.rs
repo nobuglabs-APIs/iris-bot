@@ -1,12 +1,12 @@
-use super::{engine_worker, EngineRuntime};
+use super::{EngineRuntime, engine_worker};
 use crate::{config::AppConfig, error::ApiError};
-use actix_web::{delete, get, patch, post, web, HttpRequest, HttpResponse, Responder};
+use actix_web::{HttpRequest, HttpResponse, Responder, delete, get, patch, post, web};
 use blake2::{Blake2b512, Digest};
 use quickbit_engine::Signal;
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{json, Value};
-use sqlx::{postgres::PgPool, FromRow};
+use serde_json::{Value, json};
+use sqlx::{FromRow, postgres::PgPool};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
@@ -53,6 +53,11 @@ struct ProjectUpdate {
 #[derive(Deserialize)]
 struct WidgetKeyReplace {
     widget_key: String,
+}
+
+#[derive(Deserialize)]
+struct ServiceKeyReplace {
+    service_key: String,
 }
 
 #[derive(Deserialize)]
@@ -355,6 +360,63 @@ async fn replace_widget_key(
     if inserted == 0 {
         return Err(ApiError::Conflict(
             "widget_key conflicts with a non-widget Engine key".to_owned(),
+        ));
+    }
+    transaction.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "engine_project_id": engine_project_id,
+        "status": "updated",
+    })))
+}
+
+#[post("/v1/projects/{engine_project_id}/service-key")]
+async fn replace_service_key(
+    request: HttpRequest,
+    config: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    path: web::Path<Uuid>,
+    body: web::Json<ServiceKeyReplace>,
+) -> Result<HttpResponse, ApiError> {
+    authorize_admin(&request, &config)?;
+    if !valid_widget_key(&body.service_key) {
+        return Err(ApiError::Unprocessable(
+            "service_key must use the qbe_live_<32 hex>_<32 hex> format".to_owned(),
+        ));
+    }
+
+    let engine_project_id = path.into_inner();
+    let mut transaction = pool.begin().await?;
+    let exists =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM engine_projects WHERE id = $1 FOR UPDATE")
+            .bind(engine_project_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound("Engine project not found".to_owned()));
+    }
+
+    sqlx::query(
+        "UPDATE engine_api_keys SET revoked_at = now() WHERE engine_project_id = $1 AND revoked_at IS NULL AND permissions = ARRAY['signals:read','intelligence:read']::text[]",
+    )
+    .bind(engine_project_id)
+    .execute(&mut *transaction)
+    .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO engine_api_keys (id, engine_project_id, key_hash, permissions) \
+         VALUES ($1, $2, $3, ARRAY['signals:read','intelligence:read']::text[]) \
+         ON CONFLICT (key_hash) DO UPDATE SET revoked_at = NULL \
+         WHERE engine_api_keys.engine_project_id = EXCLUDED.engine_project_id \
+           AND engine_api_keys.permissions = ARRAY['signals:read','intelligence:read']::text[]",
+    )
+    .bind(Uuid::new_v4())
+    .bind(engine_project_id)
+    .bind(hash_key(&body.service_key))
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(ApiError::Conflict(
+            "service_key conflicts with a non-service Engine key".to_owned(),
         ));
     }
     transaction.commit().await?;
@@ -988,6 +1050,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(delete_projects)
         .service(delete_project)
         .service(replace_widget_key)
+        .service(replace_service_key)
         .service(create_signal)
         .service(verify_widget)
         .service(list_signals)
