@@ -19,9 +19,10 @@ The repository is licensed under MIT. The widget package is published as
 ## Engine migration status
 
 The Rust crate now contains deterministic enrichment from both Python stages,
-including `IntelligentEnrichmentStage` v3.1. The production ingestion route
-still queues signals to the Python worker. LLM calls, local model embeddings,
-clustering, case intelligence, evidence, root cause analysis, predictions,
+including `IntelligentEnrichmentStage` v3.1, plus the Python-compatible hashed
+embedding fallback. The production ingestion route still queues signals to the
+Python worker. LLM calls, SentenceTransformer model embeddings, clustering,
+case intelligence, evidence, root cause analysis, predictions,
 recommendations, and narrative generation remain in Python and have not been
 cut over. The Rust language fallback is intentionally lightweight; Python's
 `langdetect` remains authoritative until parity is reviewed.

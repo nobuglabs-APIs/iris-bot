@@ -4,9 +4,11 @@
 //! are implemented here. Provider calls and downstream intelligence are being
 //! migrated in later phases.
 
+mod embeddings;
 mod enrichment;
 mod intelligence;
 
+pub use embeddings::{fallback_embedding, semantic_text};
 pub use enrichment::{combine_enrichment, enrich_with_rules, normalize_category, Enrichment};
 pub use intelligence::{process_intelligence, IntelligenceResult};
 
@@ -29,6 +31,7 @@ pub struct Signal {
     pub category: Option<String>,
     pub intent: Option<String>,
     pub enrichment: Option<Enrichment>,
+    pub embedding: Vec<f64>,
     pub normalized_content: Option<String>,
     pub signal_type: String,
     pub failure_mode: Option<String>,
@@ -63,6 +66,7 @@ impl Signal {
             category: None,
             intent: None,
             enrichment: None,
+            embedding: Vec::new(),
             normalized_content: None,
             signal_type: "unknown".to_owned(),
             failure_mode: None,
@@ -173,6 +177,8 @@ pub fn process(mut signal: Signal) -> Signal {
         "semantic_confidence": intelligence.semantic_confidence,
         "source": intelligence.enrichment_source,
     });
+    let semantic_text = semantic_text(&signal.content, &intelligence);
+    signal.embedding = fallback_embedding(&semantic_text, 384);
 
     signal
 }
