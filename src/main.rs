@@ -37,6 +37,7 @@ async fn main() -> io::Result<()> {
 
     let pool = web::Data::new(pool);
     let app_config = web::Data::new(config.clone());
+    let engine_runtime = web::Data::new(http::EngineRuntime::from_env()?);
     let cors_origins = config.cors_origins.clone();
     let host = config.host;
     let port = config.port;
@@ -68,6 +69,7 @@ async fn main() -> io::Result<()> {
         App::new()
             .app_data(pool.clone())
             .app_data(app_config.clone())
+            .app_data(engine_runtime.clone())
             .app_data(json_config)
             .wrap(
                 DefaultHeaders::new()

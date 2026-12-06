@@ -3,8 +3,27 @@ use quickbit_engine::{process_with_llm, LlmClient, Signal};
 use serde_json::{json, Value};
 use std::env;
 
+pub(crate) struct EngineRuntime {
+    llm: LlmClient,
+    mode: String,
+}
+
+impl EngineRuntime {
+    pub(crate) fn from_env() -> std::io::Result<Self> {
+        Ok(Self {
+            llm: LlmClient::from_env()
+                .map_err(|_| std::io::Error::other("failed to initialize LLM HTTP client"))?,
+            mode: env::var("QUICKBIT_ENRICH_LLM").unwrap_or_else(|_| "auto".to_owned()),
+        })
+    }
+}
+
 #[post("/internal/engine/process")]
-async fn process(request: HttpRequest, payload: web::Json<Value>) -> HttpResponse {
+async fn process(
+    request: HttpRequest,
+    runtime: web::Data<EngineRuntime>,
+    payload: web::Json<Value>,
+) -> HttpResponse {
     let expected = env::var("ENGINE_INTERNAL_TOKEN").unwrap_or_default();
     let supplied = request
         .headers()
@@ -25,16 +44,7 @@ async fn process(request: HttpRequest, payload: web::Json<Value>) -> HttpRespons
         return HttpResponse::UnprocessableEntity().json(json!({"detail": "Content is required"}));
     }
 
-    let client = match LlmClient::from_env() {
-        Ok(client) => client,
-        Err(error) => {
-            tracing::error!(error = %error, "failed to create engine LLM client");
-            return HttpResponse::InternalServerError()
-                .json(json!({"detail": "Engine unavailable"}));
-        }
-    };
-    let mode = env::var("QUICKBIT_ENRICH_LLM").unwrap_or_else(|_| "auto".to_owned());
-    signal = process_with_llm(signal, &mode, &client).await;
+    signal = process_with_llm(signal, &runtime.mode, &runtime.llm).await;
 
     let output = json!({
         "content": signal.content,
