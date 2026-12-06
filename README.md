@@ -59,6 +59,9 @@ curl -X POST http://localhost:8081/v1/projects \
 ```
 
 The response contains `engine_project_id`, `widget_key`, and `service_key`.
+Trusted control planes may include an `external_reference` when provisioning a
+namespace. Repeating a request with the same reference returns the existing
+`engine_project_id` without rotating or returning its keys.
 Configure the widget with the public `widget_key`; keep `service_key` on a
 trusted server. Submit a signal with `x-engine-key: YOUR_WIDGET_KEY` and JSON
 fields `content`, `source`, and optional `metadata` to `/v1/signals`.

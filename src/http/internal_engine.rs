@@ -2,7 +2,9 @@ use crate::config::AppConfig;
 use actix_web::{post, web, HttpRequest, HttpResponse};
 use quickbit_engine::{process_with_llm, LlmClient, Signal};
 use serde_json::{json, Value};
-use std::env;
+use sqlx::PgPool;
+use std::{env, str::FromStr};
+use uuid::Uuid;
 
 pub(crate) struct EngineRuntime {
     llm: LlmClient,
@@ -27,6 +29,7 @@ impl EngineRuntime {
 async fn process(
     request: HttpRequest,
     config: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
     runtime: web::Data<EngineRuntime>,
     payload: web::Json<Value>,
 ) -> HttpResponse {
@@ -40,6 +43,26 @@ async fn process(
         .unwrap_or_default();
     if !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
         return HttpResponse::Unauthorized().json(json!({"detail": "Unauthorized"}));
+    }
+
+    if let Some(engine_project_id) = request
+        .headers()
+        .get("x-engine-project-id")
+        .and_then(|value| value.to_str().ok())
+    {
+        let Ok(engine_project_id) = Uuid::from_str(engine_project_id) else {
+            return HttpResponse::UnprocessableEntity()
+                .json(json!({"detail": "Invalid engine project ID"}));
+        };
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM engine_projects WHERE id = $1)",
+        )
+        .bind(engine_project_id)
+        .fetch_one(pool.get_ref())
+        .await;
+        if !matches!(exists, Ok(true)) {
+            return HttpResponse::NotFound().json(json!({"detail": "Engine project not found"}));
+        }
     }
 
     let mut signal: Signal = match serde_json::from_value(payload.into_inner()) {

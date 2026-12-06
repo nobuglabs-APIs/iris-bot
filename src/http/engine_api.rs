@@ -34,6 +34,8 @@ static PII_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
 struct ProjectCreate {
     name: String,
     #[serde(default)]
+    external_reference: Option<String>,
+    #[serde(default)]
     allowed_origins: Vec<String>,
     #[serde(default = "default_project_rate_limit")]
     rate_limit_per_minute: i32,
@@ -116,6 +118,16 @@ async fn create_project(
             "name must contain between 1 and 120 characters".to_owned(),
         ));
     }
+    let external_reference = body
+        .external_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if external_reference.is_some_and(|value| value.len() > 255) {
+        return Err(ApiError::Unprocessable(
+            "external_reference must not exceed 255 characters".to_owned(),
+        ));
+    }
     if body.allowed_origins.len() > 100
         || body.allowed_origins.iter().any(|origin| origin.len() > 512)
     {
@@ -129,20 +141,37 @@ async fn create_project(
         ));
     }
 
-    let engine_project_id = Uuid::new_v4();
     let widget_key = new_key();
     let service_key = new_key();
     let mut transaction = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO engine_projects (id, name, allowed_origins, rate_limit_per_minute) \
-         VALUES ($1, $2, $3, $4)",
+    let engine_project_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO engine_projects (id, name, external_reference, allowed_origins, rate_limit_per_minute) \
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (external_reference) DO NOTHING RETURNING id",
     )
-    .bind(engine_project_id)
+    .bind(Uuid::new_v4())
     .bind(name)
+    .bind(external_reference)
     .bind(json!(body.allowed_origins))
     .bind(body.rate_limit_per_minute)
-    .execute(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await?;
+
+    let Some(engine_project_id) = engine_project_id else {
+        let existing_id = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM engine_projects WHERE external_reference = $1",
+        )
+        .bind(external_reference)
+        .fetch_one(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        return Ok(HttpResponse::Ok().json(json!({
+            "engine_project_id": existing_id,
+            "name": name,
+            "widget_key": null,
+            "service_key": null,
+            "existing": true,
+        })));
+    };
 
     insert_key(
         &mut transaction,
