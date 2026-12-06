@@ -1,7 +1,9 @@
 # QuickBit Live Engine
 
-Open source components of QuickBit Live: the Rust API migration, a standalone
-Rust signal-processing crate, and the Iris/QuickBit website widget.
+Open-source QuickBit Live Engine: a standalone Rust signal-processing crate,
+the Engine API, and the Iris/QuickBit website widget. QuickBit Live's user,
+organization, workspace, and product authentication APIs remain in the private
+`quickbitlive-api` repository.
 
 The repository is licensed under MIT. The widget package is published as
 `quickbit-widget` on npm.
@@ -15,6 +17,9 @@ The repository is licensed under MIT. The widget package is published as
   severity, quality, confidence, keywords, entities, and impact estimates.
 - `static/`: readable widget and Iris mascot sources served by the Rust API.
 - `packages/quickbit-widget/`: universal browser loader and React/NPM package.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the ownership boundary, Engine API
+contract, and migration sequence.
 
 ## Engine migration status
 
