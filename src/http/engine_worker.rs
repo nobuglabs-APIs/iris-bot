@@ -1,6 +1,7 @@
 use super::EngineRuntime;
 use quickbit_engine::{
-    best_cluster, update_centroid, CaseAggregate, CaseSummary, ClusterCandidate, Signal,
+    best_cluster_with_members, relate_signals, update_centroid, CaseAggregate, CaseSummary,
+    ClusterCandidate, Signal,
 };
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPool, FromRow};
@@ -13,6 +14,7 @@ struct QueueItem {
     engine_project_id: Uuid,
     source: String,
     payload: Value,
+    created_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(FromRow)]
@@ -23,10 +25,25 @@ struct ClusterRow {
 }
 
 #[derive(FromRow)]
+struct ClusterMemberRow {
+    cluster_id: Uuid,
+    payload: Value,
+}
+
+#[derive(FromRow)]
 struct ExistingCase {
     id: Uuid,
     summary: Value,
     aggregate: Value,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(FromRow)]
+struct RelatedSignal {
+    id: Uuid,
+    payload: Value,
+    created_at: chrono::DateTime<chrono::Utc>,
 }
 
 pub fn start(pool: PgPool, runtime: actix_web::web::Data<EngineRuntime>, concurrency: usize) {
@@ -52,7 +69,7 @@ pub fn start(pool: PgPool, runtime: actix_web::web::Data<EngineRuntime>, concurr
 async fn claim_next(pool: &PgPool) -> Result<Option<QueueItem>, sqlx::Error> {
     let mut transaction = pool.begin().await?;
     let item = sqlx::query_as::<_, QueueItem>(
-        "SELECT id, engine_project_id, source, payload FROM engine_signals \
+        "SELECT id, engine_project_id, source, payload, created_at FROM engine_signals \
          WHERE status = 'queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED",
     )
     .fetch_optional(&mut *transaction)
@@ -144,8 +161,10 @@ async fn persist_result(
             &mut transaction,
             item.engine_project_id,
             cluster_id,
+            item.id,
             signal,
             newly_associated,
+            item.created_at.timestamp_millis(),
         )
         .await?;
     }
@@ -185,6 +204,28 @@ async fn assign_cluster(
     .bind(item.engine_project_id)
     .fetch_all(&mut **transaction)
     .await?;
+    let member_rows = sqlx::query_as::<_, ClusterMemberRow>(
+        "SELECT isc.cluster_id, jsonb_build_object( \
+             'content', s.payload->'content', 'embedding', s.payload->'embedding', \
+             'category', s.payload->'category', 'intent', s.payload->'intent', \
+             'failure_mode', s.payload->'failure_mode', 'signal_type', s.payload->'signal_type' \
+         ) AS payload FROM engine_signal_clusters isc \
+         JOIN engine_signals s ON s.id = isc.signal_id \
+         AND s.engine_project_id = isc.engine_project_id \
+         WHERE isc.engine_project_id = $1 ORDER BY isc.cluster_id, s.created_at, s.id",
+    )
+    .bind(item.engine_project_id)
+    .fetch_all(&mut **transaction)
+    .await?;
+    let mut members = std::collections::HashMap::<String, Vec<Signal>>::new();
+    for row in member_rows {
+        let member = serde_json::from_value::<Signal>(row.payload)
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
+        members
+            .entry(row.cluster_id.to_string())
+            .or_default()
+            .push(member);
+    }
     let mut candidate_ids = std::collections::HashMap::new();
     let mut candidates = rows
         .into_iter()
@@ -200,7 +241,9 @@ async fn assign_cluster(
         })
         .collect::<Vec<_>>();
 
-    if let Some(best) = best_cluster(signal, &candidates, cluster_similarity_threshold) {
+    if let Some(best) =
+        best_cluster_with_members(signal, &candidates, &members, cluster_similarity_threshold)
+    {
         if let Some(candidate) = candidates
             .iter_mut()
             .find(|entry| entry.id == best.cluster_id)
@@ -247,11 +290,13 @@ async fn refresh_case(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     engine_project_id: Uuid,
     cluster_id: Uuid,
+    signal_id: Uuid,
     signal: &Signal,
     newly_associated: bool,
+    created_at_ms: i64,
 ) -> Result<(), sqlx::Error> {
     let existing = sqlx::query_as::<_, ExistingCase>(
-        "SELECT id, summary, aggregate FROM engine_cases WHERE cluster_id = $1 FOR UPDATE",
+        "SELECT id, summary, aggregate, created_at, updated_at FROM engine_cases WHERE cluster_id = $1 FOR UPDATE",
     )
     .bind(cluster_id)
     .fetch_optional(&mut **transaction)
@@ -276,6 +321,12 @@ async fn refresh_case(
         .transpose()?
         .unwrap_or_else(|| CaseAggregate::new(case_id.to_string()));
     aggregate.set_id_if_empty(case_id.to_string());
+    if let Some(existing) = existing.as_ref() {
+        aggregate.set_time_bounds_if_missing(
+            existing.created_at.timestamp_millis(),
+            existing.updated_at.timestamp_millis(),
+        );
+    }
 
     if !newly_associated {
         if let Some(previous) = previous.as_ref() {
@@ -287,7 +338,34 @@ async fn refresh_case(
             return Ok(());
         }
     } else {
-        aggregate.record_signal(signal);
+        aggregate.record_signal_at(signal, created_at_ms);
+        let related_signals = sqlx::query_as::<_, RelatedSignal>(
+            "SELECT s.id, s.payload, s.created_at FROM engine_signals s \
+             JOIN engine_signal_clusters isc ON isc.signal_id = s.id \
+             AND isc.engine_project_id = s.engine_project_id \
+             WHERE isc.engine_project_id = $1 AND isc.cluster_id = $2 AND s.id <> $3 \
+             ORDER BY s.created_at, s.id",
+        )
+        .bind(engine_project_id)
+        .bind(cluster_id)
+        .bind(signal_id)
+        .fetch_all(&mut **transaction)
+        .await?;
+        let signal_id = signal_id.to_string();
+        for related in related_signals {
+            let Ok(previous_signal) = serde_json::from_value::<Signal>(related.payload) else {
+                continue;
+            };
+            let (relationship, semantic) = relate_signals(
+                &related.id.to_string(),
+                &previous_signal,
+                related.created_at.timestamp_millis(),
+                &signal_id,
+                signal,
+                created_at_ms,
+            );
+            aggregate.record_relationship(relationship, semantic);
+        }
     }
 
     let Some(case_summary) = aggregate.summarize(previous.as_ref()) else {

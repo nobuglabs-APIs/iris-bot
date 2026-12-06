@@ -27,21 +27,37 @@ contract, and migration sequence.
 The Rust crate contains deterministic enrichment from both Python stages,
 including `IntelligentEnrichmentStage` v3.1, plus the Python-compatible hashed
 embedding fallback. The Rust Engine worker now processes queued signals, groups
-valid signals by cosine similarity against project-scoped centroids, and
-refreshes deterministic case summaries. The centroid algorithm is intentionally
-smaller than Python's `semantic.related`; it does not claim output parity.
-Case intelligence (correlation, evidence relationships and root-cause
-hypotheses), predictions, and narrative generation remain migration work. The
-insight and recommendation read endpoints currently expose deterministic
-projections of stored case summaries; they do not generate LLM narratives,
-predictions, or model-calibrated scores. The internal worker bridge is
-transitional and still exposes Rust signal processing to the private Python
-service when enabled.
+valid signals using the strongest member-signal similarity, Python-compatible
+category/failure-mode/type/intent bonuses, and a project-scoped centroid
+fallback. The online score now follows `semantic.related`'s deterministic
+rules; the local SentenceTransformer model and Python's periodic adaptive
+reclustering are still not ported, so full output parity is not claimed.
+Case intelligence classifies cases by technical layer and identifies
+cross-layer failures. It also emits deterministic temporal/co-occurrence/
+operational correlation, semantic/category/intent/sentiment agreement, ranked
+failure-mode hypotheses, and the 50 strongest pairwise signal relationships.
+The summary reports how many pairs were evaluated, whether the set is complete,
+and whether the returned relationship list was truncated. Existing cases only
+gain relationships involving signals processed after this capability was
+introduced. The admin refresh job rebuilds relationships from every pair for
+cases with up to 128 signals; larger cases use up to 128 evenly spaced signals
+to bound refresh work, so `relationships_complete` remains false for them. Case
+aggregates still include every signal and existing case IDs are retained.
+Calibrated predictions and narrative generation remain migration work. The
+insight, recommendation, and decision read endpoints expose deterministic
+projections of stored case summaries. Decisions use a stable case ID, rank by
+the Python score/priority rules, and derive their version from the case signal
+count. Recommendations include deterministic evidence and heuristic prediction
+projections. Decisions apply the legacy category/intent rules for probable root
+causes. They do not generate LLM narratives or model-calibrated scores. The internal worker bridge is transitional and still exposes Rust
+signal processing to the private Python service when enabled.
 
 The Engine API provisions an engine namespace using `POST /v1/projects` and an
 admin token. It returns a public, write-only widget key and a private read key.
 `POST /v1/signals` accepts the widget key and queues a PII-masked signal;
 `GET /v1/signals` and `GET /v1/signals/{id}` require that project's read key.
+Signal read responses include the assigned `cluster_id` when the worker has
+processed the signal, so trusted consumers can resolve signal-to-case state.
 The API owns its `engine_*` tables and applies the migrations in `migrations/`.
 Browser signal requests require an allowed `Origin`; ingestion also has a
 per-project rate limit. Signal-to-cluster associations and case summaries are
@@ -49,8 +65,11 @@ persisted by the worker. `GET /v1/clusters`, `/v1/cases`, `/v1/insights`, and
 `/v1/recommendations` return project-scoped data in a `data` envelope to keys
 with `intelligence:read`; `GET /v1/cases/{id}` reads one scoped case. Insights
 and recommendations are deterministic summaries of case fields. Their
-confidence and priority are proxies, the score breakdown and narrative are
-null, and recommendations have no prediction/evidence model attached.
+confidence and priority are proxies, the narrative is null, and recommendations
+include rule-based evidence and prediction fields.
+`GET /v1/decisions` returns ranked decision projections derived from those same
+cases; its decision ID is the stable case ID and `version` tracks the case's
+signal count.
 
 Provision a project from a trusted server:
 
@@ -84,6 +103,12 @@ connection. Replacement is transactional and idempotent: it revokes prior
 service keys, restores only `signals:read` and `intelligence:read`, leaves
 widget keys untouched, and never returns the service key. Widget-key
 replacement similarly revokes previous widget-write keys.
+The admin-only `POST /v1/projects/{engine_project_id}/intelligence/refresh`
+queues a deterministic rebuild of that project's case aggregates from their
+existing signal-to-cluster associations. It keeps cluster and case IDs stable,
+so private outcome records remain linked. Active refresh requests are
+coalesced per project; failed jobs can be retried by submitting the request
+again. This operation does not re-cluster signals or generate LLM narratives.
 Configure the widget with the public `widget_key`; keep `service_key` on a
 trusted server. Submit a signal with `x-engine-key: YOUR_WIDGET_KEY` and JSON
 fields `content`, `source`, and optional `metadata` to `/v1/signals`.
@@ -110,7 +135,7 @@ cargo build --locked --release
 Configure `ENGINE_DATABASE_URL`, `ENGINE_ADMIN_TOKEN`, `CORS_ORIGINS`,
 `QUICKBITLIVE_HOST`, `QUICKBITLIVE_PORT`, and optionally
 `ENGINE_WORKER_CONCURRENCY` and `ENGINE_CLUSTER_SIMILARITY_THRESHOLD` (default
-`0.35`, inclusive range `0` to `1`). `ENGINE_INTERNAL_TOKEN` is only needed for
+`0.72`, inclusive range `0` to `1`). `ENGINE_INTERNAL_TOKEN` is only needed for
 the transitional private worker bridge. Keep real credentials out of source
 control.
 
@@ -119,6 +144,14 @@ For Rust LLM enrichment, set `IRIS_CHAT_MODEL`, `LLM_PRIMARY_PROVIDER`,
 `GROQ_API_KEY`, or `OPENAI_API_KEY`). The Rust stage also reads
 `QUICKBIT_ENRICH_LLM` (`auto`, `off`, or `always`), `OPENAI_BASE_URL`,
 `LLM_TIMEOUT_SECONDS`, `APP_URL`, and `APP_NAME`.
+
+To temporarily use the private Python SentenceTransformer service, configure
+`EMBEDDING_SERVICE_URL` and `ENGINE_EMBEDDING_TOKEN` together. The URL must be
+reachable from the Engine and end in `/v1/embeddings`; the token must match the
+isolated Python service. Rust validates the returned 384-dimensional finite
+vector and falls back to its deterministic hash embedding if the service is
+unavailable or returns invalid data. Keep this bridge on a trusted network and
+remove it when the embedding implementation moves to Rust.
 
 ## Use the Rust engine crate
 

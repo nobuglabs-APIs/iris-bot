@@ -6,14 +6,20 @@
 
 mod cases;
 mod clustering;
+mod decisions;
 mod embeddings;
 mod enrichment;
 mod intelligence;
 mod llm;
 
-pub use cases::{summarize_case, CaseAggregate, CaseSummary};
+pub use cases::{classify_case_layers, relate_signals, summarize_case, CaseAggregate, CaseSummary};
 pub use clustering::{
-    best_cluster, cosine_similarity, update_centroid, ClusterCandidate, ClusterMatch,
+    best_cluster, best_cluster_with_members, cosine_similarity, update_centroid, ClusterCandidate,
+    ClusterMatch,
+};
+pub use decisions::{
+    derive_decision, derive_decision_with_evidence, infer_root_cause, rank_decisions,
+    DecisionSummary,
 };
 pub use embeddings::{fallback_embedding, semantic_text};
 pub use enrichment::{combine_enrichment, enrich_with_rules, normalize_category, Enrichment};
@@ -166,6 +172,24 @@ pub fn process(mut signal: Signal) -> Signal {
     apply_intelligence(&mut signal, intelligence);
 
     signal
+}
+
+/// Build the text consumed by the temporary Python SentenceTransformer bridge.
+pub fn signal_semantic_text(signal: &Signal) -> String {
+    let keyword_text = signal.keywords.join(" ");
+    [
+        Some(signal.content.as_str()),
+        signal.category.as_deref(),
+        signal.intent.as_deref(),
+        signal.failure_mode.as_deref(),
+        Some(signal.signal_type.as_str()),
+        Some(keyword_text.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ")
 }
 
 /// Asynchronous pipeline entry point with the configured LLM interpretation.

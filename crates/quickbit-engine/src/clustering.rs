@@ -1,4 +1,5 @@
 use crate::Signal;
+use std::collections::HashSet;
 
 /// Minimal persisted data needed to compare a signal with an existing cluster.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +53,164 @@ pub fn best_cluster(
     }
 
     best.filter(|candidate| candidate.similarity >= threshold)
+}
+
+/// Match a signal against cluster members using the legacy semantic score:
+/// category conflicts are excluded, and matching category, failure mode,
+/// signal type, and intent add their Python-compatible deterministic bonuses.
+/// When member data is unavailable, retain the centroid-based fallback.
+pub fn best_cluster_with_members(
+    signal: &Signal,
+    candidates: &[ClusterCandidate],
+    members: &std::collections::HashMap<String, Vec<Signal>>,
+    threshold: f64,
+) -> Option<ClusterMatch> {
+    if !signal.valid {
+        return None;
+    }
+    let mut best: Option<ClusterMatch> = None;
+    for candidate in candidates {
+        if candidate.signal_count == 0 {
+            continue;
+        }
+        let similarity = match members.get(&candidate.id) {
+            Some(signals) if !signals.is_empty() => signals
+                .iter()
+                .filter_map(|member| related_score(signal, member))
+                .max_by(f64::total_cmp),
+            _ => cosine_similarity(&signal.embedding, &candidate.centroid),
+        };
+        let Some(similarity) = similarity else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .map_or(true, |current| similarity > current.similarity)
+        {
+            best = Some(ClusterMatch {
+                cluster_id: candidate.id.clone(),
+                similarity,
+            });
+        }
+    }
+    best.filter(|candidate| candidate.similarity >= threshold)
+}
+
+fn related_score(signal: &Signal, candidate: &Signal) -> Option<f64> {
+    if category_conflicts(signal.category.as_deref(), candidate.category.as_deref()) {
+        return None;
+    }
+    let similarity = match cosine_similarity(&signal.embedding, &candidate.embedding) {
+        Some(score) => score,
+        None => token_similarity(&signal.content, &candidate.content),
+    };
+    let mut score = similarity;
+    if same_nonempty(signal.category.as_deref(), candidate.category.as_deref()) {
+        score += 0.12;
+    }
+    if same_nonempty(
+        signal.failure_mode.as_deref(),
+        candidate.failure_mode.as_deref(),
+    ) {
+        score += 0.10;
+    }
+    if !signal.signal_type.is_empty() && signal.signal_type == candidate.signal_type {
+        score += 0.04;
+    }
+    if same_nonempty(signal.intent.as_deref(), candidate.intent.as_deref()) {
+        score += 0.08;
+    }
+    Some(score.min(1.0))
+}
+
+fn category_conflicts(left: Option<&str>, right: Option<&str>) -> bool {
+    matches!((left, right), (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() && !a.eq_ignore_ascii_case(b))
+}
+
+fn same_nonempty(left: Option<&str>, right: Option<&str>) -> bool {
+    matches!((left, right), (Some(a), Some(b)) if !a.is_empty() && a.eq_ignore_ascii_case(b))
+}
+
+fn token_similarity(left: &str, right: &str) -> f64 {
+    let left = semantic_tokens(left);
+    let right = semantic_tokens(right);
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let common = left.intersection(&right).count() as f64;
+    common / ((left.len() * right.len()) as f64).sqrt()
+}
+
+fn semantic_tokens(text: &str) -> HashSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "the", "a", "an", "is", "are", "to", "after", "before", "of", "and", "or", "on", "in",
+        "for", "users", "user", "cannot", "can", "not", "does", "do", "it", "my", "our", "this",
+    ];
+    let aliases = [
+        ("log", "login"),
+        ("logging", "login"),
+        ("logged", "login"),
+        ("resetting", "reset"),
+        ("resets", "reset"),
+        ("fails", "fail"),
+        ("failed", "fail"),
+        ("broken", "fail"),
+        ("breaks", "fail"),
+        ("broke", "fail"),
+        ("failing", "fail"),
+        ("falhando", "fail"),
+        ("falha", "fail"),
+        ("falhou", "fail"),
+        ("quebrado", "fail"),
+        ("quebrou", "fail"),
+        ("erro", "fail"),
+        ("ruim", "fail"),
+        ("bad", "fail"),
+        ("users", "user"),
+        ("lento", "slow"),
+        ("lenta", "slow"),
+        ("demorado", "slow"),
+        ("feio", "ui"),
+        ("feia", "ui"),
+        ("botao", "ui"),
+        ("botão", "ui"),
+        ("carrinho", "cart"),
+        ("pedido", "order"),
+        ("compra", "purchase"),
+        ("pagamento", "payment"),
+        ("fatura", "invoice"),
+    ];
+    let mut tokens = HashSet::new();
+    let mut word = String::new();
+    let mut insert_word = |word: &str| {
+        if word.chars().count() <= 2 || STOPWORDS.contains(&word) {
+            return;
+        }
+        let normalized = aliases
+            .iter()
+            .find_map(|(from, to)| (*from == word).then_some(*to))
+            .unwrap_or(word);
+        tokens.insert(normalized.to_owned());
+    };
+    for character in text.to_lowercase().chars() {
+        if character.is_ascii_alphanumeric() {
+            word.push(character);
+        } else if !word.is_empty() {
+            insert_word(&word);
+            word.clear();
+        }
+    }
+    if !word.is_empty() {
+        insert_word(&word);
+    }
+    let phrases = text.to_lowercase().replace('-', " ");
+    if phrases.contains("log in") || phrases.contains("login") {
+        tokens.insert("login".to_owned());
+    }
+    if phrases.contains("password reset") || phrases.contains("reset password") {
+        tokens.insert("password_reset".to_owned());
+    }
+    tokens
 }
 
 /// Incrementally incorporate a signal embedding into a stored mean centroid.

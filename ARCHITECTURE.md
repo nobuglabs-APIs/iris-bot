@@ -55,10 +55,13 @@ All public endpoints are versioned beneath `/v1`. The first usable contract
 should provide:
 
 - `POST /v1/projects`: server-credential provisioning of an engine namespace;
+- admin-only `POST /v1/projects/{id}/intelligence/refresh`: durable deterministic case-aggregate rebuild, retaining existing signal assignments and IDs;
 - `POST /v1/signals`: project-key ingestion, returning `202` and an engine
   signal ID/status;
-- `GET /v1/signals` and `GET /v1/signals/{id}`: server-credential reads;
+- `GET /v1/signals` and `GET /v1/signals/{id}`: server-credential reads,
+  including the assigned `cluster_id` after processing;
 - `GET /v1/cases` and `GET /v1/cases/{id}`: project-scoped intelligence reads;
+- `GET /v1/decisions`: ranked decision projections over project-scoped cases;
 - health/readiness endpoints that do not expose customer data.
 
 Signal ingestion remains asynchronous. A signal keeps stable identifiers,
@@ -94,18 +97,33 @@ the engine, not a second copy of engine intelligence.
 
 The Rust service provisions engine-project namespaces, issues separate
 write/read keys, enforces project origins and an ingestion rate limit, and
-accepts queued, PII-masked signals. Its worker serializes cluster assignment
+accepts queued, PII-masked signals. Its worker can request SentenceTransformer
+vectors from the optional token-authenticated Python embedding service; when
+unconfigured or unavailable, it uses the deterministic Rust hash fallback.
+This temporary bridge is private-network only and must be removed when a Rust
+embedding model replaces it. The worker serializes cluster assignment
 per project, updates embedding centroids and persists deterministic case
 summaries. `GET /v1/clusters`, `GET /v1/cases`, and `GET /v1/cases/{id}` require
 a project key with `intelligence:read` and scope every query to that key's
-project. Clustering
-currently compares embeddings to centroids with a cosine threshold configured
-by `ENGINE_CLUSTER_SIMILARITY_THRESHOLD` (default `0.35`, valid range `0` to
-`1`); it is a smaller algorithm than Python's `semantic.related` and does not
-claim output parity. `GET /v1/insights` and `GET /v1/recommendations` provide
+project. Clustering compares a new signal with the associated project members
+using the legacy category/failure-mode/type/intent score and configured cosine
+threshold (`ENGINE_CLUSTER_SIMILARITY_THRESHOLD`, default `0.72`, valid range
+`0` to `1`); it falls back to centroids when member data is absent. The local
+SentenceTransformer model and periodic adaptive reclustering remain unported.
+`GET /v1/insights` and `GET /v1/recommendations` provide
 project-scoped deterministic projections of stored case summaries using the
-legacy response field names. They do not provide LLM narratives, predictive
-claims, or a calibrated score breakdown. Rich case intelligence, prediction,
-the full private product API adapter, and broader Python pipeline replacement
-remain migration work. The internal worker bridge is temporary migration
-plumbing; it is not the final Engine API contract.
+legacy response field names. They provide rule-based evidence and prediction
+projections, not LLM narratives or calibrated confidence. `GET /v1/decisions` applies the legacy
+deterministic score and priority rules, ranks within the project, and uses the
+case ID as the stable decision ID. It applies legacy rule-based root-cause
+inference for login/export bugs and general bug/performance cases. LLM narrative
+is not generated. Layer classification, temporal/operational correlation,
+category/intent/sentiment agreement, and failure-mode hypotheses are
+deterministic. The worker also calculates pairwise signal relationships and
+keeps the strongest 50 examples per case. Refresh rebuilds all pairs for cases
+with up to 128 signals and uses an evenly spaced sample of at most 128 signals
+for larger cases; aggregate scores still include every signal, while
+`relationships_complete` remains false for sampled cases.
+Calibrated prediction, the full private product API adapter, and broader
+Python pipeline replacement remain migration work. The internal worker bridge
+is temporary migration plumbing; it is not the final Engine API contract.

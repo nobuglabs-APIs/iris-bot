@@ -1,6 +1,7 @@
 mod engine_api;
 mod engine_worker;
 mod healthcheck;
+mod intelligence_refresh;
 mod internal_engine;
 mod system;
 
@@ -17,7 +18,8 @@ pub fn start_workers(
     runtime: actix_web::web::Data<EngineRuntime>,
     concurrency: usize,
 ) {
-    engine_api::start_workers(pool, runtime, concurrency);
+    engine_api::start_workers(pool.clone(), runtime, concurrency);
+    intelligence_refresh::start(pool);
 }
 
 pub fn healthcheck() -> std::io::Result<()> {

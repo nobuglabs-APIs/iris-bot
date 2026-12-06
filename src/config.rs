@@ -6,6 +6,8 @@ pub struct AppConfig {
     pub database_url: String,
     pub engine_admin_token: String,
     pub engine_internal_token: Option<String>,
+    pub embedding_service_url: Option<String>,
+    pub engine_embedding_token: Option<String>,
     pub worker_concurrency: usize,
     pub cors_origins: Vec<String>,
     pub host: String,
@@ -22,6 +24,18 @@ impl AppConfig {
         let database_url = required_env("ENGINE_DATABASE_URL")?;
         let engine_admin_token = required_env("ENGINE_ADMIN_TOKEN")?;
         let engine_internal_token = env_or("ENGINE_INTERNAL_TOKEN", "")?.trim().to_owned();
+        let embedding_service_url = optional_env("EMBEDDING_SERVICE_URL")?;
+        let engine_embedding_token =
+            optional_env("ENGINE_EMBEDDING_TOKEN")?.filter(|token| !token.trim().is_empty());
+        let embedding_service_url = match (embedding_service_url, &engine_embedding_token) {
+            (Some(url), Some(_)) => Some(normalize_http_endpoint(&url, "EMBEDDING_SERVICE_URL")?),
+            (None, None) => None,
+            _ => {
+                return Err(io::Error::other(
+                    "EMBEDDING_SERVICE_URL and ENGINE_EMBEDDING_TOKEN must be configured together",
+                ))
+            }
+        };
         let worker_concurrency = env_or("ENGINE_WORKER_CONCURRENCY", "4")?
             .parse::<usize>()
             .map_err(|_| {
@@ -54,6 +68,8 @@ impl AppConfig {
             engine_admin_token,
             engine_internal_token: (!engine_internal_token.is_empty())
                 .then_some(engine_internal_token),
+            embedding_service_url,
+            engine_embedding_token,
             worker_concurrency,
             cors_origins,
             host: env_or("QUICKBITLIVE_HOST", "0.0.0.0")?,
@@ -68,6 +84,28 @@ fn required_env(key: &str) -> io::Result<String> {
         return Err(io::Error::other(format!("{key} is required")));
     }
     Ok(value)
+}
+
+fn optional_env(key: &str) -> io::Result<Option<String>> {
+    let value = env_or(key, "")?;
+    Ok((!value.trim().is_empty()).then_some(value))
+}
+
+fn normalize_http_endpoint(value: &str, name: &str) -> io::Result<String> {
+    let url = Url::parse(value)
+        .map_err(|_| io::Error::other(format!("{name} must be an absolute HTTP(S) URL")))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(io::Error::other(format!(
+            "{name} must be an HTTP(S) URL without credentials, query, or fragment"
+        )));
+    }
+    Ok(url.into())
 }
 
 fn env_or(key: &str, default: &str) -> io::Result<String> {

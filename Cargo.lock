@@ -1582,6 +1582,7 @@ dependencies = [
  "chrono",
  "dotenvy",
  "quickbit-engine",
+ "reqwest",
  "regex",
  "serde",
  "serde_json",

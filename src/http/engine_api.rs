@@ -2,7 +2,10 @@ use super::{engine_worker, EngineRuntime};
 use crate::{config::AppConfig, error::ApiError};
 use actix_web::{delete, get, patch, post, web, HttpRequest, HttpResponse, Responder};
 use blake2::{Blake2b512, Digest};
-use quickbit_engine::Signal;
+use quickbit_engine::{
+    classify_case_layers, derive_decision_with_evidence, infer_root_cause, rank_decisions,
+    CaseSummary, DecisionSummary, Signal,
+};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -95,6 +98,7 @@ struct ProjectKey {
 #[derive(FromRow)]
 struct SignalRow {
     id: Uuid,
+    cluster_id: Option<Uuid>,
     status: String,
     payload: Value,
     created_at: chrono::DateTime<chrono::Utc>,
@@ -104,6 +108,17 @@ struct SignalRow {
 
 #[derive(Clone, FromRow)]
 struct CaseRow {
+    id: Uuid,
+    cluster_id: Uuid,
+    summary: Value,
+    semantic_score: f64,
+    signal_ids: Vec<Uuid>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(FromRow)]
+struct StoredCaseRow {
     id: Uuid,
     cluster_id: Uuid,
     summary: Value,
@@ -264,6 +279,42 @@ async fn update_project(
         return Err(ApiError::NotFound("Engine project not found".to_owned()));
     }
     Ok(HttpResponse::Ok().json(json!({ "status": "updated" })))
+}
+
+#[post("/v1/projects/{project_id}/intelligence/refresh")]
+async fn refresh_project_intelligence(
+    request: HttpRequest,
+    path: web::Path<Uuid>,
+    pool: web::Data<PgPool>,
+    config: web::Data<AppConfig>,
+) -> Result<HttpResponse, ApiError> {
+    authorize_admin(&request, &config)?;
+    let engine_project_id = path.into_inner();
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM engine_projects WHERE id = $1)",
+    )
+    .bind(engine_project_id)
+    .fetch_one(pool.get_ref())
+    .await?;
+    if !exists {
+        return Err(ApiError::NotFound("Engine project not found".to_owned()));
+    }
+    let job_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO engine_intelligence_refresh_jobs (id, engine_project_id, status) \
+         VALUES ($1, $2, 'queued') \
+         ON CONFLICT (engine_project_id) WHERE status IN ('queued', 'processing') \
+         DO UPDATE SET updated_at = now() \
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(engine_project_id)
+    .fetch_one(pool.get_ref())
+    .await?;
+    Ok(HttpResponse::Accepted().json(json!({
+        "status": "queued",
+        "engine_project_id": engine_project_id,
+        "job_id": job_id,
+    })))
 }
 
 #[delete("/v1/projects/{engine_project_id}")]
@@ -597,9 +648,10 @@ async fn list_signals(
     let limit = query.limit.clamp(1, 100);
     let offset = query.offset.max(0);
     let rows = sqlx::query_as::<_, SignalRow>(
-        "SELECT id, status, payload, created_at, processed_at, error \
-         FROM engine_signals WHERE engine_project_id = $1 \
-         ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+        "SELECT s.id, mapping.cluster_id, s.status, s.payload, s.created_at, s.processed_at, s.error \
+         FROM engine_signals s LEFT JOIN engine_signal_clusters mapping \
+         ON mapping.signal_id = s.id AND mapping.engine_project_id = s.engine_project_id \
+         WHERE s.engine_project_id = $1 ORDER BY s.created_at DESC LIMIT $2 OFFSET $3",
     )
     .bind(key.engine_project_id)
     .bind(limit)
@@ -619,8 +671,10 @@ async fn get_signal(
 ) -> Result<HttpResponse, ApiError> {
     let key = authenticate(&request, pool.get_ref(), "signals:read").await?;
     let row = sqlx::query_as::<_, SignalRow>(
-        "SELECT id, status, payload, created_at, processed_at, error \
-         FROM engine_signals WHERE id = $1 AND engine_project_id = $2",
+        "SELECT s.id, mapping.cluster_id, s.status, s.payload, s.created_at, s.processed_at, s.error \
+         FROM engine_signals s LEFT JOIN engine_signal_clusters mapping \
+         ON mapping.signal_id = s.id AND mapping.engine_project_id = s.engine_project_id \
+         WHERE s.id = $1 AND s.engine_project_id = $2",
     )
     .bind(*signal_id)
     .bind(key.engine_project_id)
@@ -639,7 +693,7 @@ async fn list_cases(
     let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
     let limit = query.limit.clamp(1, 100);
     let offset = query.offset.max(0);
-    let rows = sqlx::query_as::<_, CaseRow>(
+    let rows = sqlx::query_as::<_, StoredCaseRow>(
         "SELECT id, cluster_id, summary, created_at, updated_at FROM engine_cases \
          WHERE engine_project_id = $1 ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3",
     )
@@ -660,7 +714,7 @@ async fn get_case(
     case_id: web::Path<Uuid>,
 ) -> Result<HttpResponse, ApiError> {
     let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
-    let row = sqlx::query_as::<_, CaseRow>(
+    let row = sqlx::query_as::<_, StoredCaseRow>(
         "SELECT id, cluster_id, summary, created_at, updated_at FROM engine_cases \
          WHERE id = $1 AND engine_project_id = $2",
     )
@@ -698,6 +752,69 @@ async fn list_recommendations(
     })))
 }
 
+#[get("/v1/decisions")]
+async fn list_decisions(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    query: web::Query<ListQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
+    let rows = sqlx::query_as::<_, CaseRow>(
+        "SELECT ec.id, ec.cluster_id, ec.summary, COALESCE(c.semantic_score, 0) AS semantic_score, \
+         ARRAY(SELECT isc.signal_id FROM engine_signal_clusters isc \
+               WHERE isc.cluster_id = ec.cluster_id ORDER BY isc.created_at, isc.signal_id) AS signal_ids, \
+         ec.created_at, ec.updated_at FROM engine_cases ec \
+         LEFT JOIN engine_clusters c ON c.id = ec.cluster_id \
+         WHERE ec.engine_project_id = $1 ORDER BY ec.updated_at DESC, ec.id",
+    )
+    .bind(key.engine_project_id)
+    .fetch_all(pool.get_ref())
+    .await?;
+
+    let mut decisions = Vec::<DecisionSummary>::with_capacity(rows.len());
+    let mut cases_by_id = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        let mut summary = serde_json::from_value::<CaseSummary>(row.summary.clone())
+            .map_err(|error| ApiError::Internal(sqlx::Error::Decode(Box::new(error))))?;
+        summary.id = row.id.to_string();
+        summary.evidence_strength = evidence_strength(&row);
+        let insight = insight_json(row.clone());
+        let confidence = insight
+            .get("confidence")
+            .and_then(Value::as_f64)
+            .unwrap_or_default();
+        let decision = derive_decision_with_evidence(&summary, confidence, evidence_strength(&row));
+        cases_by_id.insert(decision.id.clone(), row);
+        decisions.push(decision);
+    }
+
+    let limit = usize::try_from(query.limit.clamp(1, 100)).unwrap_or(100);
+    let offset = usize::try_from(query.offset.max(0)).unwrap_or(usize::MAX);
+    let decisions = rank_decisions(decisions)
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .filter_map(|decision| {
+            let row = cases_by_id.get(&decision.id)?;
+            Some(json!({
+                "id": decision.id,
+                "rank": decision.rank,
+                "score": decision.score,
+                "priority": decision.priority,
+                "confidence": decision.confidence,
+                "version": decision.version,
+                "reason": decision.reason,
+                "root_cause": decision.root_cause,
+                "narrative": Value::Null,
+                "rationale": Value::Null,
+                "recommendation": recommendation_json(row.clone()),
+                "created_at": row.created_at,
+            }))
+        })
+        .collect::<Vec<_>>();
+    Ok(HttpResponse::Ok().json(json!({ "data": decisions })))
+}
+
 async fn list_case_rows(
     pool: &PgPool,
     engine_project_id: Uuid,
@@ -706,8 +823,12 @@ async fn list_case_rows(
     let limit = query.limit.clamp(1, 100);
     let offset = query.offset.max(0);
     Ok(sqlx::query_as::<_, CaseRow>(
-        "SELECT id, cluster_id, summary, created_at, updated_at FROM engine_cases \
-         WHERE engine_project_id = $1 ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3",
+        "SELECT ec.id, ec.cluster_id, ec.summary, COALESCE(c.semantic_score, 0) AS semantic_score, \
+         ARRAY(SELECT isc.signal_id FROM engine_signal_clusters isc \
+               WHERE isc.cluster_id = ec.cluster_id ORDER BY isc.created_at, isc.signal_id) AS signal_ids, \
+         ec.created_at, ec.updated_at FROM engine_cases ec \
+         LEFT JOIN engine_clusters c ON c.id = ec.cluster_id \
+         WHERE ec.engine_project_id = $1 ORDER BY ec.updated_at DESC, ec.id LIMIT $2 OFFSET $3",
     )
     .bind(engine_project_id)
     .bind(limit)
@@ -719,15 +840,14 @@ async fn list_case_rows(
 fn insight_json(row: CaseRow) -> Value {
     let total = summary_count(&row.summary, "total_signals");
     let severity = summary_number(&row.summary, "severity_score").clamp(0.0, 1.0);
-    let evidence = summary_number(&row.summary, "evidence_strength").clamp(0.0, 1.0);
+    let evidence = evidence_strength(&row);
     let impact = summary_number(&row.summary, "impact_score").clamp(0.0, 1.0);
     let recurrence = summary_number(&row.summary, "recurrence_score").clamp(0.0, 1.0);
     let trend_score = summary_number(&row.summary, "trend_score").clamp(0.0, 1.0);
-    // The case summary does not store the former semantic model score. Reuse
-    // deterministic evidence as its proxy; this deliberately is not LLM/model
-    // confidence parity with the Python pipeline.
+    // The persisted centroid similarity is the deterministic semantic proxy;
+    // it does not claim parity with the legacy embedding model score.
     let confidence = round2(
-        (evidence * 0.25
+        (row.semantic_score.clamp(0.0, 1.0) * 0.25
             + impact * 0.15
             + severity * 0.15
             + recurrence * 0.15
@@ -738,11 +858,47 @@ fn insight_json(row: CaseRow) -> Value {
     let category = summary_text(&row.summary, "category").unwrap_or("product");
     let intent = summary_text(&row.summary, "intent").unwrap_or("issues");
     let who = if total == 1 { "user" } else { "users" };
-    let description = format!(
+    let mut description = format!(
         "{total} {who} reported {category} related {intent}. Severity {:.0}%; impact {:.0}%.",
         severity * 100.0,
         impact * 100.0,
     );
+    let (layers, multi_layer, _) = case_classification(&row.summary);
+    let layers = layers.into_iter().map(Value::String).collect::<Vec<_>>();
+    let failure_modes = row
+        .summary
+        .get("failure_modes")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    if multi_layer {
+        let layer_names = layers
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" and ");
+        description.push_str(&format!(
+            " Failures span the {layer_names} layers ({failure_modes})."
+        ));
+    }
+    if let Some(correlation) = row.summary.get("correlation") {
+        if let Some(strength) = correlation.get("strength").and_then(Value::as_f64) {
+            let method = correlation
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("co-occurrence");
+            description.push_str(&format!(
+                " Correlation strength {:.0}% ({method}).",
+                strength * 100.0
+            ));
+        }
+    }
     let trend = if trend_score >= 0.30 {
         "rising"
     } else {
@@ -758,6 +914,13 @@ fn insight_json(row: CaseRow) -> Value {
         "trend": trend,
         "urgency": insight_urgency(confidence),
         "score": Value::Null,
+        "layers": layers,
+        "multi_layer": multi_layer,
+        "failure_modes": row.summary.get("failure_modes").cloned().unwrap_or_else(|| json!([])),
+        "correlation": row.summary.get("correlation").cloned().unwrap_or(Value::Null),
+        "agreements": row.summary.get("agreements").cloned().unwrap_or(Value::Null),
+        "relationships": row.summary.get("relationships").cloned().unwrap_or_else(|| json!([])),
+        "hypotheses": row.summary.get("hypotheses").cloned().unwrap_or_else(|| json!([])),
     })
 }
 
@@ -777,28 +940,274 @@ fn recommendation_json(row: CaseRow) -> Value {
         "bug" => 0.4,
         _ => 0.5,
     };
-    let action_prefix = match intent {
-        "bug" => "Fix",
-        "performance" => "Optimize",
-        "feature_request" | "request" => "Evaluate feature",
-        "praise" => "Promote",
-        _ => "Investigate",
-    };
     let category = summary_text(&row.summary, "category").unwrap_or("product");
-    let reason = insight
+    let base_reason = insight
         .get("description")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let (layers, multi_layer, _) = case_classification(&row.summary);
+    let (action, reason) = if multi_layer {
+        let layers = if layers.is_empty() {
+            "multiple layers".to_owned()
+        } else {
+            layers.join(" and ")
+        };
+        let failure_modes = row
+            .summary
+            .get("failure_modes")
+            .and_then(Value::as_array)
+            .map(|modes| {
+                modes
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        (
+            format!("Investigate {category} flow across {layers}"),
+            format!(
+                "{base_reason} Frontend and backend failures co-occur in the {category} workflow ({failure_modes}); investigate them together before treating them as isolated defects."
+            ),
+        )
+    } else {
+        let action_prefix = match intent {
+            "bug" => "Fix",
+            "performance" => "Optimize",
+            "feature_request" | "request" => "Evaluate feature",
+            "praise" => "Promote",
+            _ => "Investigate",
+        };
+        let reason = match (
+            infer_root_cause(summary_text(&row.summary, "category"), Some(intent)),
+            intent,
+        ) {
+            (Some(root_cause), "bug" | "performance") => {
+                format!("{base_reason} Most supported explanation: {root_cause}")
+            }
+            _ => base_reason.to_owned(),
+        };
+        (format!("{action_prefix} {category}"), reason)
+    };
+    let prediction = prediction_json(&row);
+    let evidence = evidence_json(&row);
     json!({
         "id": row.id,
         "title": title,
         "priority": insight.get("urgency").and_then(Value::as_str).unwrap_or("low"),
-        "action": format!("{action_prefix} {category}"),
+        "action": action,
         "reason": reason,
         "confidence": confidence,
         "expected_impact": expected_impact,
         "effort": effort,
         "risk": round2(1.0 - confidence),
+        "prediction": prediction,
+        "evidence": evidence,
+        "layers": row.summary.get("layers").cloned().unwrap_or_else(|| json!(case_classification(&row.summary).0)),
+        "multi_layer": case_classification(&row.summary).1,
+        "failure_modes": row.summary.get("failure_modes").cloned().unwrap_or_else(|| json!([])),
+        "correlation": row.summary.get("correlation").cloned().unwrap_or(Value::Null),
+        "agreements": row.summary.get("agreements").cloned().unwrap_or(Value::Null),
+        "relationships": row.summary.get("relationships").cloned().unwrap_or_else(|| json!([])),
+        "hypotheses": row.summary.get("hypotheses").cloned().unwrap_or_else(|| json!([])),
+    })
+}
+
+fn evidence_strength(row: &CaseRow) -> f64 {
+    let scores = evidence_scores(row);
+    scores.iter().sum::<f64>() / scores.len() as f64
+}
+
+fn evidence_scores(row: &CaseRow) -> Vec<f64> {
+    let total = summary_count(&row.summary, "total_signals");
+    let mut scores = vec![
+        (total as f64 / 5.0).min(1.0),
+        summary_number(&row.summary, "quality_score").clamp(0.0, 1.0),
+        summary_number(&row.summary, "severity_score").clamp(0.0, 1.0),
+        row.semantic_score.clamp(0.0, 1.0),
+        summary_number(&row.summary, "recurrence_score").clamp(0.0, 1.0),
+        summary_number(&row.summary, "trend_score").clamp(0.0, 1.0),
+    ];
+    if let Some(correlation) = row
+        .summary
+        .get("correlation")
+        .and_then(Value::as_object)
+        .filter(|correlation| !correlation.is_empty())
+    {
+        scores.push(
+            correlation
+                .get("confidence")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
+        );
+    }
+    if let Some(agreements) = row
+        .summary
+        .get("agreements")
+        .filter(|agreements| agreements.get("informative").and_then(Value::as_bool) == Some(true))
+    {
+        scores.push(
+            agreements
+                .get("agreement_score")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0),
+        );
+    }
+    scores
+}
+
+fn evidence_json(row: &CaseRow) -> Value {
+    let total = summary_count(&row.summary, "total_signals");
+    let negative = summary_count(&row.summary, "negative_signals");
+    let quality = summary_number(&row.summary, "quality_score").clamp(0.0, 1.0);
+    let severity = summary_number(&row.summary, "severity_score").clamp(0.0, 1.0);
+    let recurrence = summary_number(&row.summary, "recurrence_score").clamp(0.0, 1.0);
+    let trend = summary_number(&row.summary, "trend_score").clamp(0.0, 1.0);
+    let semantic = row.semantic_score.clamp(0.0, 1.0);
+    let signal_ids = json!(&row.signal_ids);
+    let mut items = vec![
+        json!({
+            "kind": "frequency",
+            "title": "Signal frequency",
+            "description": format!("{total} signals belong to this problem."),
+            "score": (total as f64 / 5.0).min(1.0),
+            "signal_ids": signal_ids.clone(),
+        }),
+        json!({
+            "kind": "quality",
+            "title": "Signal quality",
+            "description": format!("Mean signal quality is {quality:.2}."),
+            "score": quality,
+            "signal_ids": signal_ids.clone(),
+        }),
+        json!({
+            "kind": "severity",
+            "title": "Negative impact",
+            "description": format!("{negative} signals are negative."),
+            "score": severity,
+            "signal_ids": signal_ids.clone(),
+        }),
+        json!({
+            "kind": "semantic",
+            "title": "Semantic coherence",
+            "description": format!("Signals in the cluster have semantic coherence of {semantic:.2}."),
+            "score": semantic,
+            "signal_ids": signal_ids.clone(),
+        }),
+        json!({
+            "kind": "recurrence",
+            "title": "Recurrence",
+            "description": format!("Recurrence score is {recurrence:.2}."),
+            "score": recurrence,
+            "signal_ids": signal_ids.clone(),
+        }),
+        json!({
+            "kind": "trend",
+            "title": "Trend",
+            "description": format!("Trend score is {trend:.2}."),
+            "score": trend,
+            "signal_ids": signal_ids,
+        }),
+    ];
+    if let Some(correlation) = row
+        .summary
+        .get("correlation")
+        .and_then(Value::as_object)
+        .filter(|correlation| !correlation.is_empty())
+    {
+        let basis = correlation
+            .get("basis")
+            .and_then(Value::as_array)
+            .map(|basis| {
+                basis
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .filter(|basis| !basis.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "Correlation strength {:.2}.",
+                    correlation
+                        .get("strength")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                )
+            });
+        items.push(json!({
+            "kind": "correlation",
+            "title": "Signal correlation",
+            "description": basis,
+            "score": correlation.get("confidence").and_then(Value::as_f64).unwrap_or(0.0),
+            "signal_ids": signal_ids.clone(),
+        }));
+    }
+    if let Some(agreements) = row
+        .summary
+        .get("agreements")
+        .filter(|agreements| agreements.get("informative").and_then(Value::as_bool) == Some(true))
+    {
+        let basis = agreements
+            .get("basis")
+            .and_then(Value::as_array)
+            .map(|basis| {
+                basis
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .filter(|basis| !basis.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "Agreement {:.2}.",
+                    agreements
+                        .get("agreement_score")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                )
+            });
+        items.push(json!({
+            "kind": "coherence",
+            "title": "Evidence agreement",
+            "description": basis,
+            "score": agreements.get("agreement_score").and_then(Value::as_f64).unwrap_or(0.0),
+            "signal_ids": signal_ids,
+        }));
+    }
+    Value::Array(items)
+}
+
+fn prediction_json(row: &CaseRow) -> Value {
+    let severity = summary_number(&row.summary, "severity_score").clamp(0.0, 1.0);
+    let trend = summary_number(&row.summary, "trend_score").clamp(0.0, 1.0);
+    let recurrence = summary_number(&row.summary, "recurrence_score").clamp(0.0, 1.0);
+    let probability = round2((0.35 + severity * 0.25 + trend * 0.25 + recurrence * 0.15).min(0.99));
+    let risk = if probability >= 0.80 {
+        "high"
+    } else if probability >= 0.60 {
+        "medium"
+    } else {
+        "low"
+    };
+    let statement = if trend >= 0.60 {
+        "the issue is likely to continue growing"
+    } else {
+        "the issue is likely to persist if not addressed"
+    };
+    json!({
+        "statement": statement,
+        "risk": risk,
+        "probability": probability,
+        "horizon_hours": 24,
+        "drivers": [
+            format!("severity={severity:.2}"),
+            format!("trend={trend:.2}"),
+            format!("recurrence={recurrence:.2}"),
+        ],
     })
 }
 
@@ -869,19 +1278,45 @@ async fn list_clusters(
     })))
 }
 
-fn case_row_json(row: CaseRow) -> Value {
+fn case_row_json(row: StoredCaseRow) -> Value {
+    let (layers, multi_layer, pattern) = case_classification(&row.summary);
+    let mut summary = row.summary.as_object().cloned().unwrap_or_default();
+    summary.insert("layers".to_owned(), json!(layers));
+    summary.insert("multi_layer".to_owned(), json!(multi_layer));
+    summary.insert("pattern".to_owned(), json!(pattern));
     json!({
         "id": row.id,
         "cluster_id": row.cluster_id,
-        "case": row.summary,
+        "case": summary,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     })
 }
 
+fn case_classification(summary: &Value) -> (Vec<String>, bool, &'static str) {
+    let failure_modes = summary
+        .get("failure_modes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let signal_types = summary
+        .get("signal_types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    classify_case_layers(&failure_modes, &signal_types)
+}
+
 fn signal_row_json(row: SignalRow) -> Value {
     json!({
         "id": row.id,
+        "cluster_id": row.cluster_id,
         "status": row.status,
         "signal": row.payload,
         "created_at": row.created_at,
@@ -1046,6 +1481,7 @@ fn mask_metadata(metadata: &mut Value) -> Vec<String> {
 pub fn configure(config: &mut web::ServiceConfig) {
     config
         .service(create_project)
+        .service(refresh_project_intelligence)
         .service(update_project)
         .service(delete_projects)
         .service(delete_project)
@@ -1059,7 +1495,8 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(get_case)
         .service(list_clusters)
         .service(list_insights)
-        .service(list_recommendations);
+        .service(list_recommendations)
+        .service(list_decisions);
 }
 
 pub fn start_workers(pool: PgPool, runtime: web::Data<EngineRuntime>, concurrency: usize) {
