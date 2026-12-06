@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
 
+use crate::LlmClient;
+
 const VERSION: &str = "3.1";
 const CATEGORIES: &[(&str, &[&str])] = &[
     (
@@ -323,6 +325,63 @@ impl IntelligenceResult {
             self.semantic_confidence = self.semantic_confidence.max(confidence.min(1.0));
         }
     }
+}
+
+/// Run the same conditional interpretation step as Python's active Brain
+/// stage. Provider failures leave the deterministic result unchanged.
+pub async fn enrich_with_llm(
+    result: &mut IntelligenceResult,
+    raw: &str,
+    mode: &str,
+    client: &LlmClient,
+) -> bool {
+    if !result.needs_llm(mode) {
+        return false;
+    }
+
+    let system = concat!(
+        "You are QuickBit's signal understanding model. Return JSON only. ",
+        "Never invent facts. Improve classification only when supported by the signal. ",
+        "Allowed signal_type: user_feedback, technical_error, behavioral_event, system_event, ",
+        "performance_event, request, praise, complaint, unknown. ",
+        "Allowed intent: bug, performance, usability, request, praise, unknown. ",
+        "severity: low, medium, high, critical."
+    );
+    let mut current_understanding = serde_json::to_value(&*result).unwrap_or_else(|_| json!({}));
+    if let Some(current) = current_understanding.as_object_mut() {
+        current.remove("enrichment_source");
+    }
+    let prompt = json!({
+        "signal": raw,
+        "current_understanding": current_understanding,
+        "schema": {
+            "signal_type": "string",
+            "category": "string|null",
+            "intent": "string|null",
+            "failure_mode": "string|null",
+            "severity": "string",
+            "user_impact": {
+                "type": "string",
+                "action": "string|null",
+                "scope": "string",
+                "level": "string"
+            },
+            "confidence": "number 0..1",
+            "entities": ["string"],
+            "keywords": ["string"]
+        }
+    });
+    let messages = json!([
+        {"role": "system", "content": system},
+        {"role": "user", "content": prompt.to_string()}
+    ]);
+    let Some(extra) = client.generate_json(&messages).await else {
+        return false;
+    };
+
+    result.merge_llm(&extra);
+    result.enrichment_source = "local_rules+llm".to_owned();
+    true
 }
 
 /// Port of the deterministic half of `IntelligentEnrichmentStage` (v3.1).

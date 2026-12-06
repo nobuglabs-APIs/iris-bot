@@ -45,6 +45,12 @@ Configure `DATABASE_URL`, `JWT_SECRET`, and optionally `JWT_ALGORITHM`,
 `EMAIL_VERIFY_REQUIRED`, `CORS_ORIGINS`, `QUICKBITLIVE_HOST`, and
 `QUICKBITLIVE_PORT`. Keep real credentials out of source control.
 
+For Rust LLM enrichment, set `IRIS_CHAT_MODEL`, `LLM_PRIMARY_PROVIDER`,
+`LLM_FALLBACK_PROVIDER`, and the provider key (`OPENROUTER_API_KEY`,
+`GROQ_API_KEY`, or `OPENAI_API_KEY`). The Rust stage also reads
+`QUICKBIT_ENRICH_LLM` (`auto`, `off`, or `always`), `OPENAI_BASE_URL`,
+`LLM_TIMEOUT_SECONDS`, `APP_URL`, and `APP_NAME`.
+
 ## Use the Rust engine crate
 
 ```toml
@@ -57,6 +63,16 @@ use quickbit_engine::{process, Signal};
 
 let result = process(Signal::new("  The page freezes!!!  "));
 assert_eq!(result.content, "the page freezes");
+```
+
+To include the conditional LLM interpretation asynchronously, create one
+client at application startup and reuse it:
+
+```rust
+use quickbit_engine::{process_with_llm, LlmClient, Signal};
+
+let client = LlmClient::from_env()?;
+let result = process_with_llm(Signal::new("Checkout is confusing"), "auto", &client).await;
 ```
 
 Build it independently with:

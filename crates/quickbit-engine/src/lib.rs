@@ -7,10 +7,12 @@
 mod embeddings;
 mod enrichment;
 mod intelligence;
+mod llm;
 
 pub use embeddings::{fallback_embedding, semantic_text};
 pub use enrichment::{combine_enrichment, enrich_with_rules, normalize_category, Enrichment};
-pub use intelligence::{process_intelligence, IntelligenceResult};
+pub use intelligence::{enrich_with_llm, process_intelligence, IntelligenceResult};
+pub use llm::{LlmClient, LlmConfig};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -153,6 +155,29 @@ pub fn process(mut signal: Signal) -> Signal {
         Some(&signal.sentiment),
         false,
     );
+    apply_intelligence(&mut signal, intelligence);
+
+    signal
+}
+
+/// Asynchronous pipeline entry point with the configured LLM interpretation.
+pub async fn process_with_llm(mut signal: Signal, llm_mode: &str, client: &LlmClient) -> Signal {
+    signal = process(signal);
+    let mut intelligence = process_intelligence(
+        &signal.content,
+        signal.category.as_deref(),
+        signal.intent.as_deref(),
+        Some(&signal.sentiment),
+        false,
+    );
+    enrich_with_llm(&mut intelligence, &signal.content, llm_mode, client).await;
+    apply_intelligence(&mut signal, intelligence);
+    signal
+}
+
+/// Run the current Rust signal pipeline and conditionally supplement its
+/// deterministic Brain result with the configured external LLM provider.
+fn apply_intelligence(signal: &mut Signal, intelligence: IntelligenceResult) {
     signal.normalized_content = Some(intelligence.normalized_content.clone());
     signal.signal_type = intelligence.signal_type.clone();
     signal.category = intelligence.category.clone();
@@ -179,8 +204,6 @@ pub fn process(mut signal: Signal) -> Signal {
     });
     let semantic_text = semantic_text(&signal.content, &intelligence);
     signal.embedding = fallback_embedding(&semantic_text, 384);
-
-    signal
 }
 
 fn language_contract_value(language: &str) -> String {
