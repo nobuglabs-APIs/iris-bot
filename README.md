@@ -32,6 +32,15 @@ migration proceeds stage by stage while preserving the existing signal
 contract; the Python worker remains authoritative until each Rust stage is
 integrated and ready to replace it.
 
+The Rust API also exposes `POST /internal/engine/process` for the private
+Python worker. It requires the `x-engine-token` header, configured by
+`ENGINE_INTERNAL_TOKEN`, and returns the enriched signal fields while leaving
+ingestion IDs and project metadata to the caller. The Python worker delegates
+to it only when `QUICKBIT_RUST_ENGINE_URL` and `QUICKBIT_RUST_ENGINE_TOKEN`
+are configured; otherwise it follows the existing Python path. If the Rust
+service is unreachable or returns an invalid response, the worker falls back
+to Python enrichment.
+
 ## Build the Rust API
 
 Requires Rust 1.80 or later and PostgreSQL. The API uses the existing QuickBit
@@ -44,6 +53,9 @@ cargo build --locked --release
 Configure `DATABASE_URL`, `JWT_SECRET`, and optionally `JWT_ALGORITHM`,
 `EMAIL_VERIFY_REQUIRED`, `CORS_ORIGINS`, `QUICKBITLIVE_HOST`, and
 `QUICKBITLIVE_PORT`. Keep real credentials out of source control.
+For the optional ingestion bridge, configure the same secret as
+`ENGINE_INTERNAL_TOKEN` in Rust and `QUICKBIT_RUST_ENGINE_TOKEN` in the Python
+worker, and set `QUICKBIT_RUST_ENGINE_URL` to the Rust API base URL.
 
 For Rust LLM enrichment, set `IRIS_CHAT_MODEL`, `LLM_PRIMARY_PROVIDER`,
 `LLM_FALLBACK_PROVIDER`, and the provider key (`OPENROUTER_API_KEY`,

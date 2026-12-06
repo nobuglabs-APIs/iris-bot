@@ -1,0 +1,78 @@
+use actix_web::{post, web, HttpRequest, HttpResponse};
+use quickbit_engine::{process_with_llm, LlmClient, Signal};
+use serde_json::{json, Value};
+use std::env;
+
+#[post("/internal/engine/process")]
+async fn process(request: HttpRequest, payload: web::Json<Value>) -> HttpResponse {
+    let expected = env::var("ENGINE_INTERNAL_TOKEN").unwrap_or_default();
+    let supplied = request
+        .headers()
+        .get("x-engine-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if expected.is_empty() || !constant_time_eq(supplied.as_bytes(), expected.as_bytes()) {
+        return HttpResponse::Unauthorized().json(json!({"detail": "Unauthorized"}));
+    }
+
+    let mut signal: Signal = match serde_json::from_value(payload.into_inner()) {
+        Ok(signal) => signal,
+        Err(_) => {
+            return HttpResponse::UnprocessableEntity().json(json!({"detail": "Invalid signal"}))
+        }
+    };
+    if signal.content.trim().is_empty() {
+        return HttpResponse::UnprocessableEntity().json(json!({"detail": "Content is required"}));
+    }
+
+    let client = match LlmClient::from_env() {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to create engine LLM client");
+            return HttpResponse::InternalServerError()
+                .json(json!({"detail": "Engine unavailable"}));
+        }
+    };
+    let mode = env::var("QUICKBIT_ENRICH_LLM").unwrap_or_else(|_| "auto".to_owned());
+    signal = process_with_llm(signal, &mode, &client).await;
+
+    let output = json!({
+        "content": signal.content,
+        "valid": signal.valid,
+        "validation_errors": signal.validation_errors,
+        "language": signal.language,
+        "sentiment": signal.sentiment,
+        "summary": signal.summary,
+        "category": signal.category,
+        "intent": signal.intent,
+        "enrichment": signal.enrichment,
+        "embedding": signal.embedding,
+        "normalized_content": signal.normalized_content,
+        "signal_type": signal.signal_type,
+        "failure_mode": signal.failure_mode,
+        "severity": signal.severity,
+        "quality_score": signal.quality_score,
+        "semantic_confidence": signal.semantic_confidence,
+        "keywords": signal.keywords,
+        "entities": signal.entities,
+        "technical": signal.technical,
+        "user_impact": signal.user_impact,
+        "business_impact": signal.business_impact,
+        "enrichment_source": signal.enrichment_source,
+        "enrichment_version": signal.enrichment_version,
+        "metadata": signal.metadata,
+    });
+    HttpResponse::Ok().json(output)
+}
+
+pub fn configure(config: &mut web::ServiceConfig) {
+    config.service(process);
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let mut difference = left.len() ^ right.len();
+    for index in 0..left.len().max(right.len()) {
+        difference |= usize::from(*left.get(index).unwrap_or(&0) ^ *right.get(index).unwrap_or(&0));
+    }
+    difference == 0
+}
