@@ -21,11 +21,14 @@ The repository is licensed under MIT. The widget package is published as
 The Rust crate now contains deterministic enrichment from both Python stages,
 including `IntelligentEnrichmentStage` v3.1, plus the Python-compatible hashed
 embedding fallback. The production ingestion route still queues signals to the
-Python worker. LLM calls, SentenceTransformer model embeddings, clustering,
-case intelligence, evidence, root cause analysis, predictions,
-recommendations, and narrative generation remain in Python and have not been
-cut over. The Rust language fallback is intentionally lightweight; Python's
-`langdetect` remains authoritative until parity is reviewed.
+Python worker. When the optional bridge is enabled, Rust handles Brain
+classification and conditional Brain LLM enrichment. The worker retains Python's
+legacy enrichment, language detection, and SentenceTransformer embeddings; it
+rebuilds the semantic embedding from Rust's Brain fields so existing clustering
+continues to use the production model. Clustering, case intelligence, evidence,
+root cause analysis, predictions, recommendations, and narrative generation
+remain in Python. The Rust language fallback is intentionally lightweight;
+Python's `langdetect` remains authoritative until parity is reviewed.
 
 The Rust crate establishes an independently consumable domain boundary. The
 migration proceeds stage by stage while preserving the existing signal
@@ -39,7 +42,9 @@ ingestion IDs and project metadata to the caller. The Python worker delegates
 to it only when `QUICKBIT_RUST_ENGINE_URL` and `QUICKBIT_RUST_ENGINE_TOKEN`
 are configured; otherwise it follows the existing Python path. If the Rust
 service is unreachable or returns an invalid response, the worker falls back
-to Python enrichment.
+to the existing Python Brain enrichment. The existing Python pipeline and
+semantic embedding provider still run in either mode during this migration
+phase.
 
 ## Build the Rust API
 
