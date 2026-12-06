@@ -136,7 +136,7 @@ You can control the widget anywhere in your frontend code:
 ```typescript
 import { QuickBit } from 'quickbit-widget';
 
-// Initialize
+// Initialize against the QuickBit Live API
 await QuickBit.init({
   apiKey: 'qb_live_your_key_here',
   position: 'right', // 'left' | 'right'
@@ -163,11 +163,14 @@ QuickBit.destroy();
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `apiKey` | `string` | **Required** | Your project API key (project-scoped). |
-| `apiUrl` | `string` | Auto-detected | Base URL of the QuickBit API. Defaults to your self-hosted host or cloud endpoint. |
+| `apiMode` | `'quickbit' \| 'engine'` | `'quickbit'` | Use `engine` to connect directly to the standalone Engine API. |
+| `apiUrl` | `string` | Auto-detected | API base URL. In engine mode, set this to the Engine server origin. |
 | `position` | `'left' \| 'right'` | `'right'` | Screen corner placement. |
 | `theme` | `'dark' \| 'light'` | `'dark'` | Visual theme mode. |
 | `primaryColor` | `string` | Auto-detected | Brand accent color hex (e.g., `'#8a6cff'`). |
 | `anonymousId` | `string` | Auto-generated | Custom user session ID for tracking. |
+
+Standalone Engine example: `QuickBit.init({ apiMode: 'engine', apiUrl: 'https://engine.example.com', apiKey: 'qbe_widget_...' })`. The origin-restricted widget key can only submit signals. In this mode, event and feedback submissions become Engine signals; account, workspace, assistant chat, and proactive decision features remain part of the private QuickBit API.
 
 ---
 

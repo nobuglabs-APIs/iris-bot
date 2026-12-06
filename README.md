@@ -63,6 +63,11 @@ Configure the widget with the public `widget_key`; keep `service_key` on a
 trusted server. Submit a signal with `x-engine-key: YOUR_WIDGET_KEY` and JSON
 fields `content`, `source`, and optional `metadata` to `/v1/signals`.
 
+To use the standalone widget, initialize its public package with
+`apiMode: "engine"`, `apiUrl: "https://your-engine-host"`, and the project's
+`widget_key`. The widget submits browser events and feedback as signals. This
+mode does not require a QuickBit account, workspace, or private API token.
+
 `POST /internal/engine/process` remains a transitional bridge for the private
 Python worker. It requires `x-engine-token` configured by
 `ENGINE_INTERNAL_TOKEN`. The worker-side adapter is still local to the private
@@ -77,9 +82,10 @@ and applies its schema migrations at startup.
 cargo build --locked --release
 ```
 
-Configure `ENGINE_DATABASE_URL`, `ENGINE_ADMIN_TOKEN`, `ENGINE_INTERNAL_TOKEN`,
-`CORS_ORIGINS`, `QUICKBITLIVE_HOST`, `QUICKBITLIVE_PORT`, and optionally
-`ENGINE_WORKER_CONCURRENCY`. Keep real credentials out of source control.
+Configure `ENGINE_DATABASE_URL`, `ENGINE_ADMIN_TOKEN`, `CORS_ORIGINS`,
+`QUICKBITLIVE_HOST`, `QUICKBITLIVE_PORT`, and optionally
+`ENGINE_WORKER_CONCURRENCY`. `ENGINE_INTERNAL_TOKEN` is only needed for the
+transitional private worker bridge. Keep real credentials out of source control.
 
 For Rust LLM enrichment, set `IRIS_CHAT_MODEL`, `LLM_PRIMARY_PROVIDER`,
 `LLM_FALLBACK_PROVIDER`, and the provider key (`OPENROUTER_API_KEY`,

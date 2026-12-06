@@ -5,7 +5,7 @@ use url::Url;
 pub struct AppConfig {
     pub database_url: String,
     pub engine_admin_token: String,
-    pub engine_internal_token: String,
+    pub engine_internal_token: Option<String>,
     pub worker_concurrency: usize,
     pub cors_origins: Vec<String>,
     pub host: String,
@@ -21,7 +21,7 @@ impl AppConfig {
 
         let database_url = required_env("ENGINE_DATABASE_URL")?;
         let engine_admin_token = required_env("ENGINE_ADMIN_TOKEN")?;
-        let engine_internal_token = required_env("ENGINE_INTERNAL_TOKEN")?;
+        let engine_internal_token = env_or("ENGINE_INTERNAL_TOKEN", "")?.trim().to_owned();
         let worker_concurrency = env_or("ENGINE_WORKER_CONCURRENCY", "4")?
             .parse::<usize>()
             .map_err(|_| {
@@ -52,7 +52,8 @@ impl AppConfig {
         Ok(Self {
             database_url: normalize_database_url(&database_url)?,
             engine_admin_token,
-            engine_internal_token,
+            engine_internal_token: (!engine_internal_token.is_empty())
+                .then_some(engine_internal_token),
             worker_concurrency,
             cors_origins,
             host: env_or("QUICKBITLIVE_HOST", "0.0.0.0")?,

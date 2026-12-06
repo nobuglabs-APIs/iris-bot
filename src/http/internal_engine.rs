@@ -30,7 +30,9 @@ async fn process(
     runtime: web::Data<EngineRuntime>,
     payload: web::Json<Value>,
 ) -> HttpResponse {
-    let expected = config.engine_internal_token.as_str();
+    let Some(expected) = config.engine_internal_token.as_deref() else {
+        return HttpResponse::NotFound().json(json!({"detail": "Not found"}));
+    };
     let supplied = request
         .headers()
         .get("x-engine-token")

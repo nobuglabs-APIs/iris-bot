@@ -84,6 +84,7 @@
 
   var CFG = {
     apiUrl: '/api/v1',
+    apiMode: 'quickbit',
     workspaceId: '',
     apiKey: '',
     anonymousId: '',
@@ -105,6 +106,7 @@
       CFG.apiUrl = _parts[0] + '//' + _parts[2] + '/api/v1';
     }
     if (SCRIPT.getAttribute('data-api-url')) CFG.apiUrl = SCRIPT.getAttribute('data-api-url');
+    if (SCRIPT.getAttribute('data-api-mode')) CFG.apiMode = SCRIPT.getAttribute('data-api-mode');
     if (SCRIPT.getAttribute('data-api-key')) CFG.apiKey = SCRIPT.getAttribute('data-api-key');
     if (SCRIPT.getAttribute('data-anonymous-id')) CFG.anonymousId = SCRIPT.getAttribute('data-anonymous-id');
     if (SCRIPT.getAttribute('data-position')) CFG.position = SCRIPT.getAttribute('data-position');
@@ -477,6 +479,17 @@
   
   function _sendToServer(events, context) {
     if (!events.length) return;
+    if (CFG.apiMode === 'engine') {
+      events.forEach(function (event) {
+        if (event.type === 'page_view' || event.type === 'idle') return;
+        fetch(CFG.apiUrl.replace(/\/+$/, '') + '/v1/signals', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-engine-key': CFG.apiKey },
+          body: JSON.stringify({ content: event.type === 'error' ? (event.data && event.data.message) || 'Client error' : event.type + ': ' + JSON.stringify(event.data || {}), source: 'widget', metadata: { event_type: event.type, event_data: event.data || {}, context: context, anonymous_id: CFG.anonymousId, url: context.url } })
+        }).catch(function () {});
+      });
+      _processDecision({ show: false });
+      return;
+    }
     _api('/widget/analyze', {
       workspace_id: CFG.workspaceId,
       anonymous_id: CFG.anonymousId,
@@ -595,6 +608,12 @@
 
   // â”€â”€ API Key Verification â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   function _verifyApiKey(callback) {
+    if (CFG.apiMode === 'engine') {
+      fetch(CFG.apiUrl.replace(/\/+$/, '') + '/v1/widget/verify', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-engine-key': CFG.apiKey }, body: '{}' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (res) { callback(!!(res && res.valid)); }).catch(function () { callback(false); });
+      return;
+    }
     var headers = { 'Content-Type': 'application/json' };
     if (CFG.apiKey) headers['Authorization'] = 'Bearer ' + CFG.apiKey;
     
@@ -892,7 +911,7 @@
       sessionDurationMs: Date.now() - S.sessionStart,
     };
 
-    if (CHAT_CFG.stream) {
+    if (CHAT_CFG.stream || CFG.apiMode === 'engine') {
       _chatStream(content, history, browserCtx);
     } else {
       _api('/widget/chat', {
@@ -931,12 +950,16 @@
       S._proactiveTimer = null;
     }
     _hide();
-    _api('/widget/analyze', {
-      workspace_id: CFG.workspaceId,
-      anonymous_id: CFG.anonymousId,
-      events: [{ type: 'dismiss', data: {}, ts: Date.now() }],
-      context: { hasDismissed: true },
-    }).catch(function () {});
+    if (CFG.apiMode === 'engine') {
+      fetch(CFG.apiUrl.replace(/\/+$/, '') + '/v1/signals', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-engine-key': CFG.apiKey }, body: JSON.stringify({ content: 'Widget dismissed', source: 'widget', metadata: { event_type: 'dismiss', anonymous_id: CFG.anonymousId, url: S.url } }) }).catch(function () {});
+    } else {
+      _api('/widget/analyze', {
+        workspace_id: CFG.workspaceId,
+        anonymous_id: CFG.anonymousId,
+        events: [{ type: 'dismiss', data: {}, ts: Date.now() }],
+        context: { hasDismissed: true },
+      }).catch(function () {});
+    }
   }
 
   // â”€â”€ SPA Navigation Support â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -960,6 +983,13 @@
   // â”€â”€ Streaming Chat â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   function _chatStream(content, history, browserCtx) {
     browserCtx = browserCtx || {};
+    if (CFG.apiMode === 'engine') {
+      fetch(CFG.apiUrl.replace(/\/+$/, '') + '/v1/signals', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-engine-key': CFG.apiKey }, body: JSON.stringify({ content: content, source: 'widget_feedback', metadata: { event_type: 'feedback', anonymous_id: CFG.anonymousId, context: browserCtx } }) })
+        .then(function () { var reply = _getText('thanksFeedback') || 'Thanks for your feedback.'; history.push({ role: 'assistant', content: reply }); S._chatHistory = history; if (window._iris) { window._iris.setExpression('happy'); window._iris.say(reply, 5000); } _showOverlay('textarea', reply); })
+        .catch(function () { if (window._iris) window._iris.say(_getText('thanksFeedback') || 'Feedback could not be sent.', 4000); })
+        .then(function () { _setSendingState(false); });
+      return;
+    }
     var payload = JSON.stringify({
       project_id: CFG.projectId || CFG.workspaceId || '',
       message: content,
@@ -1077,6 +1107,7 @@
         CFG.apiUrl = parts[0] + '//' + parts[2] + '/api/v1';
       }
       if (SCRIPT.getAttribute('data-api-url')) CFG.apiUrl = SCRIPT.getAttribute('data-api-url');
+      if (SCRIPT.getAttribute('data-api-mode')) CFG.apiMode = SCRIPT.getAttribute('data-api-mode');
       // API key is now the primary identifier (replaces workspace-id)
       if (SCRIPT.getAttribute('data-api-key')) CFG.apiKey = SCRIPT.getAttribute('data-api-key');
       if (SCRIPT.getAttribute('data-anonymous-id')) CFG.anonymousId = SCRIPT.getAttribute('data-anonymous-id');

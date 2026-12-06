@@ -106,6 +106,7 @@ function _stripApiSuffix(url) {
 function _resolveScriptUrl(opts) {
   var o = opts || {};
   if (o.scriptUrl) return o.scriptUrl;
+  if (o.apiMode === 'engine') return DEFAULT_CDN_URL;
   if (o.apiUrl) {
     var base = _stripApiSuffix(o.apiUrl);
     return base ? base + '/widget.js' : DEFAULT_CDN_URL;
@@ -214,6 +215,7 @@ function QuickBitWidget(props) {
     }, [
       props ? props.apiKey : null,
       props ? props.apiUrl : null,
+      props ? props.apiMode : null,
       props ? props.position : null,
       props ? props.theme : null
     ]);
@@ -290,8 +292,10 @@ export interface QuickBitOptions {
    * Your project API key (e.g. 'qb_live_xxx').
    */
   apiKey?: string;
+  /** Select 'engine' to connect to the standalone open-source Engine API. */
+  apiMode?: 'quickbit' | 'engine';
   /**
-   * Custom API URL. Defaults to 'https://api.quickbit.live/api/v1' or same origin.
+   * API base URL. In engine mode, use the Engine server origin.
    */
   apiUrl?: string;
   /**

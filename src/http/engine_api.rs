@@ -49,6 +49,9 @@ struct SignalCreate {
 }
 
 #[derive(Deserialize)]
+struct WidgetVerify {}
+
+#[derive(Deserialize)]
 struct ListQuery {
     #[serde(default = "default_limit")]
     limit: i64,
@@ -236,6 +239,20 @@ async fn create_signal(
         "id": signal_id,
         "engine_project_id": key.engine_project_id,
         "status": "queued",
+    })))
+}
+
+#[post("/v1/widget/verify")]
+async fn verify_widget(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    _body: web::Json<WidgetVerify>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "signals:write").await?;
+    verify_origin(&request, &key.allowed_origins)?;
+    Ok(HttpResponse::Ok().json(json!({
+        "valid": true,
+        "engine_project_id": key.engine_project_id,
     })))
 }
 
@@ -450,6 +467,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
     config
         .service(create_project)
         .service(create_signal)
+        .service(verify_widget)
         .service(list_signals)
         .service(get_signal);
 }
