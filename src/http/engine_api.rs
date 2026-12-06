@@ -422,7 +422,7 @@ fn mask_metadata(metadata: &mut Value) -> Vec<String> {
     for key in ["message", "content", "error"] {
         if let Some(value) = object
             .get_mut(key)
-            .and_then(Value::as_str)
+            .and_then(|value| value.as_str())
             .map(str::to_owned)
         {
             let (masked, found) = mask_pii(&value);
@@ -434,7 +434,7 @@ fn mask_metadata(metadata: &mut Value) -> Vec<String> {
         for key in MASKED_KEYS {
             if let Some(value) = events
                 .get_mut(*key)
-                .and_then(Value::as_str)
+                .and_then(|value| value.as_str())
                 .map(str::to_owned)
             {
                 let (masked, found) = mask_pii(&value);
