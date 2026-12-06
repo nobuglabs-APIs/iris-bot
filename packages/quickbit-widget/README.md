@@ -22,6 +22,53 @@ pnpm add quickbit-widget
 
 ## 🚀 Quickstart
 
+### Standalone Engine (any website, no QuickBit account)
+
+1. From a trusted server, provision an Engine project and allow your website's
+   origin (for example, `https://shop.example.com`). Follow the project setup
+   instructions in the [Engine README](../../README.md#engine-migration-status).
+   Keep the Engine admin token on that server.
+2. Copy the project's `widget_key` into the public website configuration below.
+   This key is designed to be visible in the browser and can only submit signals
+   for that Engine project. Never put the `service_key` or admin token in a
+   browser, HTML page, frontend bundle, or widget configuration.
+
+For a plain HTML site, Shopify, WordPress, Webflow, or Framer, add this before
+`</body>` and replace the host and widget key:
+
+```html
+<script
+  src="https://engine.example.com/widget.js"
+  data-api-mode="engine"
+  data-api-url="https://engine.example.com"
+  data-api-key="qbe_live_your_public_widget_key"
+  async
+></script>
+```
+
+For React/Next.js, install the package and render the component in a client
+component:
+
+```tsx
+'use client';
+
+import { QuickBitWidget } from 'quickbit-widget';
+
+export function FeedbackWidget() {
+  return (
+    <QuickBitWidget
+      apiMode="engine"
+      apiUrl="https://engine.example.com"
+      apiKey="qbe_live_your_public_widget_key"
+    />
+  );
+}
+```
+
+The Engine checks the page's browser `Origin` against the origins configured
+when the project was provisioned. The widget sends feedback directly to the
+Engine; it does not need a private QuickBit API token or a backend proxy.
+
 ### 1. Next.js / React (App Router & Pages Router)
 
 Just drop the component into your root layout (`app/layout.tsx` or `pages/_app.tsx`). It handles server-side rendering (SSR), mounting, and unmounting automatically:

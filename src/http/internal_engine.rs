@@ -9,6 +9,7 @@ use uuid::Uuid;
 pub(crate) struct EngineRuntime {
     llm: LlmClient,
     mode: String,
+    cluster_similarity_threshold: f64,
 }
 
 impl EngineRuntime {
@@ -17,12 +18,30 @@ impl EngineRuntime {
             llm: LlmClient::from_env()
                 .map_err(|_| std::io::Error::other("failed to initialize LLM HTTP client"))?,
             mode: env::var("QUICKBIT_ENRICH_LLM").unwrap_or_else(|_| "auto".to_owned()),
+            cluster_similarity_threshold: cluster_similarity_threshold_from_env()?,
         })
+    }
+
+    pub(crate) fn cluster_similarity_threshold(&self) -> f64 {
+        self.cluster_similarity_threshold
     }
 
     pub(crate) async fn process(&self, signal: Signal) -> Signal {
         process_with_llm(signal, &self.mode, &self.llm).await
     }
+}
+
+fn cluster_similarity_threshold_from_env() -> std::io::Result<f64> {
+    let raw = env::var("ENGINE_CLUSTER_SIMILARITY_THRESHOLD").unwrap_or_else(|_| "0.35".to_owned());
+    let threshold = raw.parse::<f64>().map_err(|_| {
+        std::io::Error::other("ENGINE_CLUSTER_SIMILARITY_THRESHOLD must be a number from 0 to 1")
+    })?;
+    if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+        return Err(std::io::Error::other(
+            "ENGINE_CLUSTER_SIMILARITY_THRESHOLD must be between 0 and 1",
+        ));
+    }
+    Ok(threshold)
 }
 
 #[post("/internal/engine/process")]

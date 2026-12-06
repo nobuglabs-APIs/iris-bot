@@ -1,0 +1,46 @@
+# Contexto de trabalho: QuickBit Live Engine
+
+Leia este arquivo antes de alterar este repositório.
+
+## Objetivo
+
+- Este é o repositório público e independente da Engine QuickBit Live. Deve ser simples de executar e integrar sem conta QuickBit, workspace privado ou acesso ao repositório da API.
+- A API privada vive no repositório irmão `../quickbitlive-api`. A Engine não deve validar JWTs privados nem consultar tabelas de usuários, organizações ou workspaces.
+- Migrar para Rust o processamento de sinais e toda a inteligência de produto pertencente à Engine. Serviços externos de IA/RAG/LLM podem permanecer separados temporariamente quando necessário.
+- O widget que roda no navegador continua JavaScript/TypeScript e deve poder ser adicionado por qualquer pessoa a um site/projeto próprio usando configuração pública clara.
+- O usuário autorizou redesenhar contratos públicos para simplificar a integração. Favorecer contratos pequenos, versionados e documentados; ao remover comportamento antigo, verificar usos no widget, SDKs, frontend e API privada.
+
+## Arquitetura e segurança
+
+- A Engine possui seus próprios IDs opacos, banco/schema, migrações, filas e credenciais.
+- A chave do widget é pública e só pode enviar sinais para o projeto autorizado. Chaves de leitura/serviço e token administrativo nunca podem ser expostos no navegador.
+- Validar `Origin` e aplicar limites de ingestão por projeto.
+- A API privada pode guardar o mapeamento entre seu projeto e `engine_project_id`, mas a Engine não recebe nem interpreta IDs ou tokens de usuário privado.
+- O widget deve funcionar diretamente contra a Engine pública, sem depender de endpoints privados.
+- Python está permitido temporariamente apenas como serviço separado de IA/RAG/LLM. Não adicionar dependência Python ao caminho principal de API, filas ou domínio Rust; documentar qualquer ponte temporária com autenticação e plano de remoção.
+
+## Estrutura existente
+
+- `src/`: API HTTP Actix e worker da Engine.
+- `crates/quickbit-engine/`: lógica reutilizável de validação, normalização e enrichment.
+- `migrations/`: schema próprio da Engine.
+- `packages/quickbit-widget/` e `static/`: widget publicável e arquivos servidos.
+- Consultar `README.md` e `ARCHITECTURE.md` para o estado detalhado, e conferir o código real antes de confiar em afirmações de estado.
+
+## Regras de trabalho
+
+- Antes de editar, conferir `git status` e preservar alterações locais.
+- Não compilar, executar testes ou fazer builds Rust neste computador: a memória é limitada. O GitHub Actions é o ambiente de validação Rust; usar os resultados do workflow quando disponíveis.
+- Atualizar README/ARCHITECTURE quando contratos ou capacidades públicas mudarem.
+- Não colocar segredos, dumps ou dados de clientes em código, documentação ou respostas.
+- Ao concluir, resumir arquivos alterados, decisões, validações remotas executadas e o próximo passo.
+
+## Estado de migração registrado em 2026-12-06
+
+- API independente de Engine projects: provisão por `/v1/projects`, chave pública de escrita, chave privada de leitura/serviço, validação de origem e ingestão assíncrona de sinais estão implementadas em Rust.
+- As rotas administrativas também atualizam nome/origens, substituem a chave pública do widget de forma idempotente e excluem projetos individualmente ou em lote; nunca devolver service keys nas respostas de recuperação.
+- Provisioning aceita `create_service_key:false` para integrações que só precisam de escrita pelo widget; manter `true` como default compatível para consumidores standalone.
+- O crate Rust cobre validação/enrichment determinístico e partes do processamento Brain; workers de fila também estão em Rust.
+- O worker Rust faz clustering por centróide com threshold configurável (default `0.35`) e persiste CaseSummary determinístico. A Engine tem leituras project-scoped de clusters/cases e projeções determinísticas de insights/recomendações; não há ainda rich CaseIntelligence, previsão, narrativa LLM ou score breakdown calibrado. Decisões e processamento mais amplo continuam no pipeline Python legado da API.
+- A ponte `/internal/engine/process` é transitória. Removê-la apenas quando todos os estágios necessários estiverem no caminho Rust/IA separada.
+- `.github/workflows/ci.yml` compila separadamente a API e o crate Rust e constrói o widget. Não executar compilação local.

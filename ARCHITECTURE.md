@@ -33,6 +33,12 @@ record. It calls the engine with a server credential when reading protected
 engine results. Customer JWTs and QuickBit Live API keys are never forwarded as
 engine credentials.
 
+Admin-only lifecycle operations update a project's name/origin allowlist,
+replace a widget-write key supplied by the private control plane (so a lost
+provisioning response can be recovered without returning a service key), and
+delete one or a batch of projects with cascading engine-data cleanup. Replacing
+a widget key revokes the previous write key atomically.
+
 The widget sends feedback directly to the configured Engine API using a
 project-scoped ingestion key. That key is public by design and can only submit
 signals for its engine project; it cannot read cases or administer the engine.
@@ -86,10 +92,20 @@ the engine, not a second copy of engine intelligence.
 
 ## Current repository state
 
-The Rust service now provisions engine-project namespaces, issues separate
+The Rust service provisions engine-project namespaces, issues separate
 write/read keys, enforces project origins and an ingestion rate limit, and
-accepts queued, PII-masked signals. Signal processing is backed by the
-engine's own schema and workers. Case/insight read APIs, the independent widget
-transport, and the private product API adapter are still in progress. The
-internal worker bridge is temporary migration plumbing; it is not the final
-Engine API contract.
+accepts queued, PII-masked signals. Its worker serializes cluster assignment
+per project, updates embedding centroids and persists deterministic case
+summaries. `GET /v1/clusters`, `GET /v1/cases`, and `GET /v1/cases/{id}` require
+a project key with `intelligence:read` and scope every query to that key's
+project. Clustering
+currently compares embeddings to centroids with a cosine threshold configured
+by `ENGINE_CLUSTER_SIMILARITY_THRESHOLD` (default `0.35`, valid range `0` to
+`1`); it is a smaller algorithm than Python's `semantic.related` and does not
+claim output parity. `GET /v1/insights` and `GET /v1/recommendations` provide
+project-scoped deterministic projections of stored case summaries using the
+legacy response field names. They do not provide LLM narratives, predictive
+claims, or a calibrated score breakdown. Rich case intelligence, prediction,
+the full private product API adapter, and broader Python pipeline replacement
+remain migration work. The internal worker bridge is temporary migration
+plumbing; it is not the final Engine API contract.

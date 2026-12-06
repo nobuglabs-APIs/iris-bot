@@ -24,22 +24,19 @@ contract, and migration sequence.
 
 ## Engine migration status
 
-The Rust crate now contains deterministic enrichment from both Python stages,
+The Rust crate contains deterministic enrichment from both Python stages,
 including `IntelligentEnrichmentStage` v3.1, plus the Python-compatible hashed
-embedding fallback. The production ingestion route still queues signals to the
-Python worker. When the optional bridge is enabled, Rust handles Brain
-classification and conditional Brain LLM enrichment. The worker retains Python's
-legacy enrichment, language detection, and SentenceTransformer embeddings; it
-rebuilds the semantic embedding from Rust's Brain fields so existing clustering
-continues to use the production model. Clustering, case intelligence, evidence,
-root cause analysis, predictions, recommendations, and narrative generation
-remain in Python. The Rust language fallback is intentionally lightweight;
-Python's `langdetect` remains authoritative until parity is reviewed.
-
-The Rust crate establishes an independently consumable domain boundary. The
-migration proceeds stage by stage while preserving the existing signal
-contract; the Python worker remains authoritative until each Rust stage is
-integrated and ready to replace it.
+embedding fallback. The Rust Engine worker now processes queued signals, groups
+valid signals by cosine similarity against project-scoped centroids, and
+refreshes deterministic case summaries. The centroid algorithm is intentionally
+smaller than Python's `semantic.related`; it does not claim output parity.
+Case intelligence (correlation, evidence relationships and root-cause
+hypotheses), predictions, and narrative generation remain migration work. The
+insight and recommendation read endpoints currently expose deterministic
+projections of stored case summaries; they do not generate LLM narratives,
+predictions, or model-calibrated scores. The internal worker bridge is
+transitional and still exposes Rust signal processing to the private Python
+service when enabled.
 
 The Engine API provisions an engine namespace using `POST /v1/projects` and an
 admin token. It returns a public, write-only widget key and a private read key.
@@ -47,7 +44,13 @@ admin token. It returns a public, write-only widget key and a private read key.
 `GET /v1/signals` and `GET /v1/signals/{id}` require that project's read key.
 The API owns its `engine_*` tables and applies the migrations in `migrations/`.
 Browser signal requests require an allowed `Origin`; ingestion also has a
-per-project rate limit. Case and insight read endpoints are the next API slice.
+per-project rate limit. Signal-to-cluster associations and case summaries are
+persisted by the worker. `GET /v1/clusters`, `/v1/cases`, `/v1/insights`, and
+`/v1/recommendations` return project-scoped data in a `data` envelope to keys
+with `intelligence:read`; `GET /v1/cases/{id}` reads one scoped case. Insights
+and recommendations are deterministic summaries of case fields. Their
+confidence and priority are proxies, the score breakdown and narrative are
+null, and recommendations have no prediction/evidence model attached.
 
 Provision a project from a trusted server:
 
@@ -59,9 +62,22 @@ curl -X POST http://localhost:8081/v1/projects \
 ```
 
 The response contains `engine_project_id`, `widget_key`, and `service_key`.
+Trusted control planes that only need browser ingestion may send
+`"create_service_key":false`; the Engine then creates no unused read key and
+returns `service_key:null`. The field defaults to `true` for existing
+integrations.
 Trusted control planes may include an `external_reference` when provisioning a
 namespace. Repeating a request with the same reference returns the existing
 `engine_project_id` without rotating or returning its keys.
+Trusted control planes can update project name/origins with
+`PATCH /v1/projects/{engine_project_id}`, replace a lost/unissued widget key
+idempotently with `POST /v1/projects/{engine_project_id}/widget-key` (body:
+`{"widget_key":"qbe_live_<32hex>_<32hex>"}`), and delete a project with
+`DELETE /v1/projects/{engine_project_id}`. A trusted control plane can atomically
+delete up to 1000 projects with `POST /v1/projects/batch` and body
+`{"engine_project_ids":["..."]}`. These lifecycle routes require the admin
+token; widget-key replacement revokes previous widget-write keys and never
+returns a service key.
 Configure the widget with the public `widget_key`; keep `service_key` on a
 trusted server. Submit a signal with `x-engine-key: YOUR_WIDGET_KEY` and JSON
 fields `content`, `source`, and optional `metadata` to `/v1/signals`.
@@ -87,8 +103,10 @@ cargo build --locked --release
 
 Configure `ENGINE_DATABASE_URL`, `ENGINE_ADMIN_TOKEN`, `CORS_ORIGINS`,
 `QUICKBITLIVE_HOST`, `QUICKBITLIVE_PORT`, and optionally
-`ENGINE_WORKER_CONCURRENCY`. `ENGINE_INTERNAL_TOKEN` is only needed for the
-transitional private worker bridge. Keep real credentials out of source control.
+`ENGINE_WORKER_CONCURRENCY` and `ENGINE_CLUSTER_SIMILARITY_THRESHOLD` (default
+`0.35`, inclusive range `0` to `1`). `ENGINE_INTERNAL_TOKEN` is only needed for
+the transitional private worker bridge. Keep real credentials out of source
+control.
 
 For Rust LLM enrichment, set `IRIS_CHAT_MODEL`, `LLM_PRIMARY_PROVIDER`,
 `LLM_FALLBACK_PROVIDER`, and the provider key (`OPENROUTER_API_KEY`,

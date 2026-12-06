@@ -4,11 +4,17 @@
 //! are implemented here. Provider calls and downstream intelligence are being
 //! migrated in later phases.
 
+mod cases;
+mod clustering;
 mod embeddings;
 mod enrichment;
 mod intelligence;
 mod llm;
 
+pub use cases::{summarize_case, CaseAggregate, CaseSummary};
+pub use clustering::{
+    best_cluster, cosine_similarity, update_centroid, ClusterCandidate, ClusterMatch,
+};
 pub use embeddings::{fallback_embedding, semantic_text};
 pub use enrichment::{combine_enrichment, enrich_with_rules, normalize_category, Enrichment};
 pub use intelligence::{enrich_with_llm, process_intelligence, IntelligenceResult};

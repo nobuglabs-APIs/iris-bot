@@ -39,6 +39,25 @@ struct ProjectCreate {
     allowed_origins: Vec<String>,
     #[serde(default = "default_project_rate_limit")]
     rate_limit_per_minute: i32,
+    #[serde(default = "default_create_service_key")]
+    create_service_key: bool,
+}
+
+#[derive(Deserialize)]
+struct ProjectUpdate {
+    name: String,
+    allowed_origins: Vec<String>,
+    rate_limit_per_minute: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct WidgetKeyReplace {
+    widget_key: String,
+}
+
+#[derive(Deserialize)]
+struct ProjectDeleteBatch {
+    engine_project_ids: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +97,25 @@ struct SignalRow {
     error: Option<String>,
 }
 
+#[derive(Clone, FromRow)]
+struct CaseRow {
+    id: Uuid,
+    cluster_id: Uuid,
+    summary: Value,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(FromRow)]
+struct ClusterViewRow {
+    id: Uuid,
+    title: String,
+    signal_count: i32,
+    semantic_score: f64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    last_seen: chrono::DateTime<chrono::Utc>,
+}
+
 fn default_source() -> String {
     "api".to_owned()
 }
@@ -94,6 +132,10 @@ fn default_project_rate_limit() -> i32 {
     60
 }
 
+fn default_create_service_key() -> bool {
+    true
+}
+
 #[post("/v1/projects")]
 async fn create_project(
     request: HttpRequest,
@@ -101,16 +143,7 @@ async fn create_project(
     pool: web::Data<PgPool>,
     body: web::Json<ProjectCreate>,
 ) -> Result<HttpResponse, ApiError> {
-    let supplied = request
-        .headers()
-        .get("x-engine-admin-token")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !constant_time_eq(supplied.as_bytes(), config.engine_admin_token.as_bytes()) {
-        return Err(ApiError::Unauthorized(
-            "Invalid engine admin token".to_owned(),
-        ));
-    }
+    authorize_admin(&request, &config)?;
 
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 120 {
@@ -128,21 +161,10 @@ async fn create_project(
             "external_reference must not exceed 255 characters".to_owned(),
         ));
     }
-    if body.allowed_origins.len() > 100
-        || body.allowed_origins.iter().any(|origin| origin.len() > 512)
-    {
-        return Err(ApiError::Unprocessable(
-            "allowed_origins contains an invalid value".to_owned(),
-        ));
-    }
-    if !(1..=10_000).contains(&body.rate_limit_per_minute) {
-        return Err(ApiError::Unprocessable(
-            "rate_limit_per_minute must be between 1 and 10000".to_owned(),
-        ));
-    }
+    validate_project_settings(name, &body.allowed_origins, body.rate_limit_per_minute)?;
 
     let widget_key = new_key();
-    let service_key = new_key();
+    let service_key = body.create_service_key.then(new_key);
     let mut transaction = pool.begin().await?;
     let engine_project_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO engine_projects (id, name, external_reference, allowed_origins, rate_limit_per_minute) \
@@ -180,13 +202,15 @@ async fn create_project(
         vec!["signals:write".to_owned()],
     )
     .await?;
-    insert_key(
-        &mut transaction,
-        engine_project_id,
-        &service_key,
-        vec!["signals:read".to_owned(), "intelligence:read".to_owned()],
-    )
-    .await?;
+    if let Some(service_key) = service_key.as_deref() {
+        insert_key(
+            &mut transaction,
+            engine_project_id,
+            service_key,
+            vec!["signals:read".to_owned(), "intelligence:read".to_owned()],
+        )
+        .await?;
+    }
     transaction.commit().await?;
 
     Ok(HttpResponse::Created().json(json!({
@@ -195,6 +219,222 @@ async fn create_project(
         "widget_key": widget_key,
         "service_key": service_key,
     })))
+}
+
+#[patch("/v1/projects/{engine_project_id}")]
+async fn update_project(
+    request: HttpRequest,
+    config: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    path: web::Path<Uuid>,
+    body: web::Json<ProjectUpdate>,
+) -> Result<HttpResponse, ApiError> {
+    authorize_admin(&request, &config)?;
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err(ApiError::Unprocessable(
+            "name must contain between 1 and 120 characters".to_owned(),
+        ));
+    }
+    validate_origins(&body.allowed_origins)?;
+    if body
+        .rate_limit_per_minute
+        .is_some_and(|limit| !(1..=10_000).contains(&limit))
+    {
+        return Err(ApiError::Unprocessable(
+            "rate_limit_per_minute must be between 1 and 10000".to_owned(),
+        ));
+    }
+    let updated = sqlx::query(
+        "UPDATE engine_projects SET name = $2, allowed_origins = $3, rate_limit_per_minute = COALESCE($4, rate_limit_per_minute) WHERE id = $1",
+    )
+    .bind(path.into_inner())
+    .bind(name)
+    .bind(json!(body.allowed_origins))
+    .bind(body.rate_limit_per_minute)
+    .execute(pool.get_ref())
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(ApiError::NotFound("Engine project not found".to_owned()));
+    }
+    Ok(HttpResponse::Ok().json(json!({ "status": "updated" })))
+}
+
+#[delete("/v1/projects/{engine_project_id}")]
+async fn delete_project(
+    request: HttpRequest,
+    config: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    path: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    authorize_admin(&request, &config)?;
+    sqlx::query("DELETE FROM engine_projects WHERE id = $1")
+        .bind(path.into_inner())
+        .execute(pool.get_ref())
+        .await?;
+    Ok(HttpResponse::Ok().json(json!({ "status": "deleted" })))
+}
+
+#[post("/v1/projects/batch")]
+async fn delete_projects(
+    request: HttpRequest,
+    config: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    body: web::Json<ProjectDeleteBatch>,
+) -> Result<HttpResponse, ApiError> {
+    authorize_admin(&request, &config)?;
+    if body.engine_project_ids.len() > 1000 {
+        return Err(ApiError::Unprocessable(
+            "at most 1000 engine_project_ids can be deleted at once".to_owned(),
+        ));
+    }
+    let ids = body
+        .engine_project_ids
+        .iter()
+        .copied()
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut transaction = pool.begin().await?;
+    if !ids.is_empty() {
+        sqlx::query("DELETE FROM engine_projects WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *transaction)
+            .await?;
+    }
+    transaction.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({ "status": "deleted", "count": ids.len() })))
+}
+
+#[post("/v1/projects/{engine_project_id}/widget-key")]
+async fn replace_widget_key(
+    request: HttpRequest,
+    config: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    path: web::Path<Uuid>,
+    body: web::Json<WidgetKeyReplace>,
+) -> Result<HttpResponse, ApiError> {
+    authorize_admin(&request, &config)?;
+    if !valid_widget_key(&body.widget_key) {
+        return Err(ApiError::Unprocessable(
+            "widget_key must use the qbe_live_<32 hex>_<32 hex> format".to_owned(),
+        ));
+    }
+
+    let engine_project_id = path.into_inner();
+    let mut transaction = pool.begin().await?;
+    let exists =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM engine_projects WHERE id = $1 FOR UPDATE")
+            .bind(engine_project_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound("Engine project not found".to_owned()));
+    }
+
+    sqlx::query(
+        "UPDATE engine_api_keys SET revoked_at = now() WHERE engine_project_id = $1 AND revoked_at IS NULL AND permissions @> ARRAY['signals:write']::text[]",
+    )
+    .bind(engine_project_id)
+    .execute(&mut *transaction)
+    .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO engine_api_keys (id, engine_project_id, key_hash, permissions) \
+         VALUES ($1, $2, $3, ARRAY['signals:write']::text[]) \
+         ON CONFLICT (key_hash) DO UPDATE SET revoked_at = NULL \
+         WHERE engine_api_keys.engine_project_id = EXCLUDED.engine_project_id \
+           AND engine_api_keys.permissions @> ARRAY['signals:write']::text[]",
+    )
+    .bind(Uuid::new_v4())
+    .bind(engine_project_id)
+    .bind(hash_key(&body.widget_key))
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(ApiError::Conflict(
+            "widget_key conflicts with a non-widget Engine key".to_owned(),
+        ));
+    }
+    transaction.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "engine_project_id": engine_project_id,
+        "status": "updated",
+    })))
+}
+
+fn authorize_admin(request: &HttpRequest, config: &AppConfig) -> Result<(), ApiError> {
+    let supplied = request
+        .headers()
+        .get("x-engine-admin-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !constant_time_eq(supplied.as_bytes(), config.engine_admin_token.as_bytes()) {
+        return Err(ApiError::Unauthorized(
+            "Invalid engine admin token".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_project_settings(
+    name: &str,
+    origins: &[String],
+    rate_limit_per_minute: i32,
+) -> Result<(), ApiError> {
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err(ApiError::Unprocessable(
+            "name must contain between 1 and 120 characters".to_owned(),
+        ));
+    }
+    validate_origins(origins)?;
+    if !(1..=10_000).contains(&rate_limit_per_minute) {
+        return Err(ApiError::Unprocessable(
+            "rate_limit_per_minute must be between 1 and 10000".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_origins(origins: &[String]) -> Result<(), ApiError> {
+    if origins.len() > 100
+        || origins
+            .iter()
+            .any(|origin| origin.len() > 512 || !is_valid_origin(origin))
+    {
+        return Err(ApiError::Unprocessable(
+            "allowed_origins must contain valid HTTP(S) origins".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_valid_origin(origin: &str) -> bool {
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !origin.ends_with('/')
+}
+
+fn valid_widget_key(key: &str) -> bool {
+    let Some(suffix) = key.strip_prefix("qbe_live_") else {
+        return false;
+    };
+    let Some((first, second)) = suffix.split_once('_') else {
+        return false;
+    };
+    first.len() == 32
+        && second.len() == 32
+        && first.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && second.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 async fn insert_key(
@@ -326,6 +566,256 @@ async fn get_signal(
     .await?
     .ok_or_else(|| ApiError::NotFound("Signal not found".to_owned()))?;
     Ok(HttpResponse::Ok().json(signal_row_json(row)))
+}
+
+#[get("/v1/cases")]
+async fn list_cases(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    query: web::Query<ListQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
+    let limit = query.limit.clamp(1, 100);
+    let offset = query.offset.max(0);
+    let rows = sqlx::query_as::<_, CaseRow>(
+        "SELECT id, cluster_id, summary, created_at, updated_at FROM engine_cases \
+         WHERE engine_project_id = $1 ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3",
+    )
+    .bind(key.engine_project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool.get_ref())
+    .await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "data": rows.into_iter().map(case_row_json).collect::<Vec<_>>()
+    })))
+}
+
+#[get("/v1/cases/{case_id}")]
+async fn get_case(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    case_id: web::Path<Uuid>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
+    let row = sqlx::query_as::<_, CaseRow>(
+        "SELECT id, cluster_id, summary, created_at, updated_at FROM engine_cases \
+         WHERE id = $1 AND engine_project_id = $2",
+    )
+    .bind(*case_id)
+    .bind(key.engine_project_id)
+    .fetch_optional(pool.get_ref())
+    .await?
+    .ok_or_else(|| ApiError::NotFound("Case not found".to_owned()))?;
+    Ok(HttpResponse::Ok().json(case_row_json(row)))
+}
+
+#[get("/v1/insights")]
+async fn list_insights(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    query: web::Query<ListQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
+    let rows = list_case_rows(pool.get_ref(), key.engine_project_id, &query).await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "data": rows.into_iter().map(insight_json).collect::<Vec<_>>()
+    })))
+}
+
+#[get("/v1/recommendations")]
+async fn list_recommendations(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    query: web::Query<ListQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
+    let rows = list_case_rows(pool.get_ref(), key.engine_project_id, &query).await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "data": rows.into_iter().map(recommendation_json).collect::<Vec<_>>()
+    })))
+}
+
+async fn list_case_rows(
+    pool: &PgPool,
+    engine_project_id: Uuid,
+    query: &ListQuery,
+) -> Result<Vec<CaseRow>, ApiError> {
+    let limit = query.limit.clamp(1, 100);
+    let offset = query.offset.max(0);
+    Ok(sqlx::query_as::<_, CaseRow>(
+        "SELECT id, cluster_id, summary, created_at, updated_at FROM engine_cases \
+         WHERE engine_project_id = $1 ORDER BY updated_at DESC, id LIMIT $2 OFFSET $3",
+    )
+    .bind(engine_project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?)
+}
+
+fn insight_json(row: CaseRow) -> Value {
+    let total = summary_count(&row.summary, "total_signals");
+    let severity = summary_number(&row.summary, "severity_score").clamp(0.0, 1.0);
+    let evidence = summary_number(&row.summary, "evidence_strength").clamp(0.0, 1.0);
+    let impact = summary_number(&row.summary, "impact_score").clamp(0.0, 1.0);
+    let recurrence = summary_number(&row.summary, "recurrence_score").clamp(0.0, 1.0);
+    let trend_score = summary_number(&row.summary, "trend_score").clamp(0.0, 1.0);
+    // The case summary does not store the former semantic model score. Reuse
+    // deterministic evidence as its proxy; this deliberately is not LLM/model
+    // confidence parity with the Python pipeline.
+    let confidence = round2(
+        (evidence * 0.25
+            + impact * 0.15
+            + severity * 0.15
+            + recurrence * 0.15
+            + trend_score * 0.15
+            + evidence * 0.15)
+            .clamp(0.0, 1.0),
+    );
+    let category = summary_text(&row.summary, "category").unwrap_or("product");
+    let intent = summary_text(&row.summary, "intent").unwrap_or("issues");
+    let who = if total == 1 { "user" } else { "users" };
+    let description = format!(
+        "{total} {who} reported {category} related {intent}. Severity {:.0}%; impact {:.0}%.",
+        severity * 100.0,
+        impact * 100.0,
+    );
+    let trend = if trend_score >= 0.30 {
+        "rising"
+    } else {
+        "stable"
+    };
+
+    json!({
+        "id": row.id,
+        "title": summary_text(&row.summary, "title").unwrap_or("Product issue"),
+        "description": description,
+        "narrative": Value::Null,
+        "confidence": confidence,
+        "trend": trend,
+        "urgency": insight_urgency(confidence),
+        "score": Value::Null,
+    })
+}
+
+fn recommendation_json(row: CaseRow) -> Value {
+    let total = summary_count(&row.summary, "total_signals");
+    let severity = summary_number(&row.summary, "severity_score").clamp(0.0, 1.0);
+    let impact = summary_number(&row.summary, "impact_score").clamp(0.0, 1.0);
+    let title = summary_text(&row.summary, "title").unwrap_or("Product issue");
+    let insight = insight_json(row.clone());
+    let confidence = insight
+        .get("confidence")
+        .and_then(Value::as_f64)
+        .unwrap_or_default();
+    let expected_impact = round2((impact * 0.6 + severity * 0.4).min(1.0));
+    let intent = summary_text(&row.summary, "intent").unwrap_or_default();
+    let effort = match intent {
+        "feature_request" | "request" => 0.8,
+        "bug" => 0.4,
+        _ => 0.5,
+    };
+    let action_prefix = match intent {
+        "bug" => "Fix",
+        "performance" => "Optimize",
+        "feature_request" | "request" => "Evaluate feature",
+        "praise" => "Promote",
+        _ => "Investigate",
+    };
+    let category = summary_text(&row.summary, "category").unwrap_or("product");
+    let reason = insight
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    json!({
+        "id": row.id,
+        "title": title,
+        "priority": insight.get("urgency").and_then(Value::as_str).unwrap_or("low"),
+        "action": format!("{action_prefix} {category}"),
+        "reason": reason,
+        "confidence": confidence,
+        "expected_impact": expected_impact,
+        "effort": effort,
+        "risk": round2(1.0 - confidence),
+    })
+}
+
+fn insight_urgency(confidence: f64) -> &'static str {
+    if confidence >= 0.85 {
+        "critical"
+    } else if confidence >= 0.70 {
+        "high"
+    } else if confidence >= 0.50 {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn summary_count(summary: &Value, key: &str) -> usize {
+    summary
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or_default()
+}
+
+fn summary_number(summary: &Value, key: &str) -> f64 {
+    summary.get(key).and_then(Value::as_f64).unwrap_or_default()
+}
+
+fn summary_text<'a>(summary: &'a Value, key: &str) -> Option<&'a str> {
+    summary
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+#[get("/v1/clusters")]
+async fn list_clusters(
+    request: HttpRequest,
+    pool: web::Data<PgPool>,
+    query: web::Query<ListQuery>,
+) -> Result<HttpResponse, ApiError> {
+    let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
+    let limit = query.limit.clamp(1, 100);
+    let offset = query.offset.max(0);
+    let rows = sqlx::query_as::<_, ClusterViewRow>(
+        "SELECT id, title, signal_count, semantic_score, created_at, last_seen \
+         FROM engine_clusters WHERE engine_project_id = $1 \
+         ORDER BY last_seen DESC, id LIMIT $2 OFFSET $3",
+    )
+    .bind(key.engine_project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool.get_ref())
+    .await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "data": rows.into_iter().map(|row| json!({
+            "id": row.id,
+            "title": row.title,
+            "signal_count": row.signal_count,
+            "semantic_score": row.semantic_score,
+            "created_at": row.created_at,
+            "last_seen": row.last_seen,
+        })).collect::<Vec<_>>()
+    })))
+}
+
+fn case_row_json(row: CaseRow) -> Value {
+    json!({
+        "id": row.id,
+        "cluster_id": row.cluster_id,
+        "case": row.summary,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    })
 }
 
 fn signal_row_json(row: SignalRow) -> Value {
@@ -495,10 +985,19 @@ fn mask_metadata(metadata: &mut Value) -> Vec<String> {
 pub fn configure(config: &mut web::ServiceConfig) {
     config
         .service(create_project)
+        .service(update_project)
+        .service(delete_projects)
+        .service(delete_project)
+        .service(replace_widget_key)
         .service(create_signal)
         .service(verify_widget)
         .service(list_signals)
-        .service(get_signal);
+        .service(get_signal)
+        .service(list_cases)
+        .service(get_case)
+        .service(list_clusters)
+        .service(list_insights)
+        .service(list_recommendations);
 }
 
 pub fn start_workers(pool: PgPool, runtime: web::Data<EngineRuntime>, concurrency: usize) {
