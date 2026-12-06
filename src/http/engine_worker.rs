@@ -78,7 +78,7 @@ async fn process_item(pool: &PgPool, runtime: &EngineRuntime, item: QueueItem) {
             return;
         }
     };
-    signal.source = item.source;
+    signal.source = item.source.clone();
     let signal = runtime.process(signal).await;
     if let Err(error) =
         persist_result(pool, &item, &signal, runtime.cluster_similarity_threshold()).await

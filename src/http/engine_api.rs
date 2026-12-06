@@ -1,6 +1,6 @@
 use super::{engine_worker, EngineRuntime};
 use crate::{config::AppConfig, error::ApiError};
-use actix_web::{get, post, web, HttpRequest, HttpResponse, Responder};
+use actix_web::{delete, get, patch, post, web, HttpRequest, HttpResponse, Responder};
 use blake2::{Blake2b512, Digest};
 use quickbit_engine::Signal;
 use regex::Regex;
@@ -700,7 +700,6 @@ fn insight_json(row: CaseRow) -> Value {
 }
 
 fn recommendation_json(row: CaseRow) -> Value {
-    let total = summary_count(&row.summary, "total_signals");
     let severity = summary_number(&row.summary, "severity_score").clamp(0.0, 1.0);
     let impact = summary_number(&row.summary, "impact_score").clamp(0.0, 1.0);
     let title = summary_text(&row.summary, "title").unwrap_or("Product issue");
