@@ -1,0 +1,20 @@
+[package]
+name = "iris-bot-internal"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Internal signing and secret-storage helpers shared by Iris-Bot services"
+license = "MIT"
+
+[lib]
+name = "iris_bot_internal"
+path = "src/lib.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"

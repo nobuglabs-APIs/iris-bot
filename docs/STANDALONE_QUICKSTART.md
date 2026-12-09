@@ -1,0 +1,216 @@
+# Standalone quick start
+
+This guide brings up the complete Iris-Bot vertical slice locally:
+
+```
+browser ── widget ──> Gateway :8088 ──> Runtime (internal :8083) ──> LLM Gateway (internal :8082)
+                          │                                     │
+                          │ read-only tools                     │ BYO / local model
+                          ▼                                     ▼
+                      Engine :8081  <── signals ───────────  provider
+                          │
+                          ▼
+                     PostgreSQL
+```
+
+The console is served at <http://localhost:8080> and the demo storefront at
+<http://localhost:8080/demo/>. The Gateway also serves `/widget.js` and
+`/iris.js`, so the widget needs no CDN.
+
+## 1. Start the stack
+
+```sh
+cd iris-bot
+cp .env.example .env     # optional for the first run
+docker compose up --build
+```
+
+The first build compiles the Rust services and can take a few minutes. Compose
+waits for Postgres, then starts the Engine, LLM Gateway, Runtime, Gateway, and
+console. The Engine applies its migrations on startup; each Gateway service uses
+its own database (`iris_engine`, `iris_llm`, `iris_gateway`) inside the same
+Postgres container.
+
+Check status:
+
+```sh
+docker compose ps
+curl -s http://localhost:8088/health
+```
+
+## 2. Connect the console
+
+Open <http://localhost:8080> and use:
+
+| Field | Value |
+| --- | --- |
+| Gateway URL | `http://localhost:8088` |
+| Admin token | `GATEWAY_ADMIN_TOKEN` from `.env` (default `dev-gateway-admin-token-change-me`) |
+
+The token is kept in browser local storage. It is only sent to the Gateway, not
+to the widget or the runtime.
+
+## 3. Create a project
+
+Click **New**. The defaults are enough for the demo:
+
+- **Allowed origins**: `http://localhost:8080` (the console and demo origin).
+- **Assistant name**: `Iris`.
+- Creating the project also configures the offline **mock** provider, so the
+  first conversation works without an API key.
+
+Open the **Widget** tab and click **Open demo storefront**. The demo URL carries
+the widget key and Gateway URL as query parameters. Click the Iris bubble and
+send a message such as:
+
+> The password reset button does nothing on mobile and I cannot log in.
+
+Then ask:
+
+> What should I build next?
+
+The assistant calls the read-only `get_decisions` tool. The reply lists ranked
+product decisions produced by the Engine, not an invented roadmap. The
+**Overview** tab shows the decision, its case, the signal, and the conversation.
+
+## 4. Run the automated smoke test
+
+```sh
+python3 scripts/smoke.py
+```
+
+The script creates a project, configures the mock provider, sends a friction
+signal, asks what to build next, and asserts that at least one ranked decision
+exists. It prints the console and demo URLs for inspection.
+
+## 5. Configure a real model
+
+Open the project's **Assistant** tab. Provider keys are encrypted at rest by the
+LLM Gateway with `LLM_ENCRYPTION_KEY` and are never sent to the Runtime.
+
+| Provider | Model example | Base URL |
+| --- | --- | --- |
+| Mock | `mock-iris` | — |
+| OpenAI | `gpt-4o-mini` | `https://api.openai.com/v1` |
+| OpenRouter | `openai/gpt-4o-mini` | `https://openrouter.ai/api/v1` |
+| Groq | `llama-3.1-8b-instant` | `https://api.groq.com/openai/v1` |
+| Ollama (host) | `llama3.1` | `http://host.docker.internal:11434/v1` |
+| Custom | any OpenAI-compatible model | your server's `/v1` URL |
+
+Use **Test** after saving. The LLM Gateway records prompt/completion tokens,
+latency, and status per project. **Usage** shows today's tokens, the total, and
+the optional daily limit. `LLM_DAILY_TOKEN_LIMIT=0` means unlimited; a positive
+value rejects turns after the daily budget is exhausted. Managed plans can use
+this metering for fair use without charging per token.
+
+For Ollama on Linux, the compose file already maps
+`host.docker.internal:host-gateway`. Make sure Ollama listens on an address
+reachable from the container (`OLLAMA_HOST=0.0.0.0`).
+
+## 6. Embed the widget on any site
+
+The Widget tab provides a snippet like:
+
+```html
+<script src="http://localhost:8088/widget.js"
+        data-api-key="qbe_live_..."
+        data-api-url="http://localhost:8088"
+        async></script>
+```
+
+The widget key can only submit signals and start chats. The Gateway enforces the
+project's allowed origins server-side. Conversations and tool execution stay in
+the Gateway; the browser history is no longer authoritative.
+
+For production, put the Gateway behind HTTPS, set `GATEWAY_PUBLIC_URL` to its
+public origin, and add every embedding origin to the project.
+
+## Contracts
+
+### Public widget API
+
+| Route | Purpose |
+| --- | --- |
+| `POST /widget/verify` | Validates a widget key and returns assistant settings. |
+| `POST /widget/analyze` | Accepts meaningful widget events and turns them into signals. |
+| `POST /widget/chat` | SSE stream (`token`, `done`, `error`) or JSON when `stream:false`. |
+| `POST /v1/chat` | Non-streaming JSON chat for scripts and tests. |
+
+All public routes use `Authorization: Bearer <widget_key>`. Each project must
+configure at least one allowed HTTP(S) origin; browser requests must match it.
+Requests without an `Origin` header remain available for trusted server-side
+integrations.
+
+### Admin API
+
+All admin routes use `x-gateway-admin-token` (or a Bearer admin token).
+
+| Route | Purpose |
+| --- | --- |
+| `GET/POST /v1/admin/projects` | List or create projects. |
+| `GET/PATCH /v1/admin/projects/{id}` | Read or update a project. |
+| `GET /v1/admin/projects/{id}/snippet` | Widget embed snippet. |
+| `GET /v1/admin/projects/{id}/decisions` | Ranked decisions from the Engine. |
+| `GET /v1/admin/projects/{id}/cases` | Cases from the Engine. |
+| `GET /v1/admin/projects/{id}/signals` | Signals visible to the project. |
+| `POST /v1/admin/projects/{id}/signals` | Queue a signal. |
+| `GET /v1/admin/projects/{id}/conversations` | Gateway-owned conversations. |
+| `GET /v1/admin/conversations/{id}` | Full conversation transcript. |
+| `GET/PUT /v1/admin/projects/{id}/llm` | Read or configure the provider. |
+| `POST /v1/admin/projects/{id}/llm/test` | Test the configured provider. |
+| `GET /v1/admin/projects/{id}/usage` | Token metering and daily limit. |
+| `POST /v1/admin/projects/{id}/refresh` | Rebuild Engine case aggregates. |
+
+### Internal boundaries
+
+- The Gateway signs a turn token (HMAC-SHA256) scoped to one project and one
+  conversation. The Runtime and LLM Gateway verify it with
+  `IRIS_INTERNAL_SIGNING_KEY`.
+- The Runtime holds no provider keys, no database credentials, and no Engine
+  credentials. It only knows the LLM Gateway URL and the signing key.
+- The LLM Gateway owns provider credentials and model selection. It exposes an
+  OpenAI-compatible `/v1/chat/completions` endpoint for the Runtime.
+- The Engine owns signals, clusters, cases, insights, recommendations, and
+  ranking. It has no conversation or provider code.
+
+## Operations
+
+```sh
+docker compose logs -f gateway
+docker compose logs -f engine
+docker compose down          # keep data
+docker compose down -v       # delete Postgres data and start clean
+```
+
+The Engine, LLM Gateway, Runtime, and Gateway publish host ports for local
+development and debugging. For a production deployment, expose only the Gateway
+and console (plus the Engine if trusted servers need direct signal ingestion),
+and keep the LLM Gateway, Runtime, and Postgres on a private network. The
+Postgres port is never published.
+
+The Postgres password and all secrets in `.env` are development defaults. Before
+exposing the stack, replace them and terminate TLS in front of the published
+Gateway, Engine, and console.
+
+## Troubleshooting
+
+**The console says it cannot connect.** Confirm `docker compose ps` shows the
+Gateway as healthy and that `GATEWAY_PUBLIC_URL`/the port mapping is
+`http://localhost:8088`.
+
+**The widget does not render.** It only initializes after `/widget/verify`
+succeeds. Check the browser console for CORS or 401 errors, and confirm the
+embedding origin is in the project's allowed origins. Set every site origin
+that embeds the widget when creating or editing the project.
+
+**Decisions are empty.** Signals are processed asynchronously in about 300 ms.
+Wait a moment and refresh. A signal must contain at least three characters and
+pass the Engine's deterministic validation.
+
+**The assistant replies with the offline demo text.** A real provider is not
+configured, or the provider test failed. Open **Assistant**, save a provider,
+and run **Test**.
+
+**Ports are already in use.** Override `CONSOLE_PORT`, `ENGINE_PORT`,
+`LLM_GATEWAY_PORT`, `RUNTIME_PORT`, or `GATEWAY_PORT` in `.env`. If you change
+the Gateway port, update `GATEWAY_PUBLIC_URL` and reconnect the console.

@@ -59,9 +59,9 @@ impl AppConfig {
             ));
         }
 
-        let port = env_or("QUICKBITLIVE_PORT", "8081")?
+        let port = env_or_legacy("IRIS_BOT_PORT", "QUICKBITLIVE_PORT", "8081")?
             .parse::<u16>()
-            .map_err(|_| io::Error::other("QUICKBITLIVE_PORT must be a valid port"))?;
+            .map_err(|_| io::Error::other("IRIS_BOT_PORT must be a valid port"))?;
 
         Ok(Self {
             database_url: normalize_database_url(&database_url)?,
@@ -72,7 +72,7 @@ impl AppConfig {
             engine_embedding_token,
             worker_concurrency,
             cors_origins,
-            host: env_or("QUICKBITLIVE_HOST", "0.0.0.0")?,
+            host: env_or_legacy("IRIS_BOT_HOST", "QUICKBITLIVE_HOST", "0.0.0.0")?,
             port,
         })
     }
@@ -114,6 +114,19 @@ fn env_or(key: &str, default: &str) -> io::Result<String> {
         Err(env::VarError::NotPresent) => Ok(default.to_owned()),
         Err(env::VarError::NotUnicode(_)) => {
             Err(io::Error::other(format!("{key} must be valid UTF-8")))
+        }
+    }
+}
+
+/// Reads the Iris-Bot variable first, then the legacy QuickBit Live name while
+/// existing deployments migrate. Remove the fallback after the compatibility
+/// window.
+fn env_or_legacy(primary: &str, legacy: &str, default: &str) -> io::Result<String> {
+    match env::var(primary) {
+        Ok(value) => Ok(value),
+        Err(env::VarError::NotPresent) => env_or(legacy, default),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err(io::Error::other(format!("{primary} must be valid UTF-8")))
         }
     }
 }

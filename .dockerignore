@@ -1,0 +1,12 @@
+target
+**/target
+node_modules
+**/node_modules
+.git
+.gitignore
+.env
+*.log
+docs
+uploads
+packages/widget/dist
+apps/console/node_modules

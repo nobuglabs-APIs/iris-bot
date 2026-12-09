@@ -4,5 +4,9 @@
 docker.env
 target/
 node_modules/
-packages/quickbit-widget/dist/
+packages/widget/dist/
 *.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/

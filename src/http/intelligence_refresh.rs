@@ -1,4 +1,4 @@
-use quickbit_engine::{relate_signals, CaseAggregate, CaseSummary, Signal};
+use iris_bot_engine::{relate_signals, CaseAggregate, CaseSummary, Signal};
 use serde_json::Value;
 use sqlx::{postgres::PgPool, FromRow};
 use std::time::Duration;

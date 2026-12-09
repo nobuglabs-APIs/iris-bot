@@ -2,7 +2,7 @@ use super::{engine_worker, EngineRuntime};
 use crate::{config::AppConfig, error::ApiError};
 use actix_web::{delete, get, patch, post, web, HttpRequest, HttpResponse, Responder};
 use blake2::{Blake2b512, Digest};
-use quickbit_engine::{
+use iris_bot_engine::{
     classify_case_layers, derive_decision_with_evidence, infer_root_cause, rank_decisions,
     CaseSummary, DecisionSummary, Signal,
 };
@@ -109,12 +109,10 @@ struct SignalRow {
 #[derive(Clone, FromRow)]
 struct CaseRow {
     id: Uuid,
-    cluster_id: Uuid,
     summary: Value,
     semantic_score: f64,
     signal_ids: Vec<Uuid>,
     created_at: chrono::DateTime<chrono::Utc>,
-    updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(FromRow)]
@@ -511,13 +509,14 @@ fn validate_project_settings(
 }
 
 fn validate_origins(origins: &[String]) -> Result<(), ApiError> {
-    if origins.len() > 100
+    if origins.is_empty()
+        || origins.len() > 100
         || origins
             .iter()
             .any(|origin| origin.len() > 512 || !is_valid_origin(origin))
     {
         return Err(ApiError::Unprocessable(
-            "allowed_origins must contain valid HTTP(S) origins".to_owned(),
+            "allowed_origins must contain 1 to 100 valid HTTP(S) origins".to_owned(),
         ));
     }
     Ok(())
@@ -760,10 +759,10 @@ async fn list_decisions(
 ) -> Result<HttpResponse, ApiError> {
     let key = authenticate(&request, pool.get_ref(), "intelligence:read").await?;
     let rows = sqlx::query_as::<_, CaseRow>(
-        "SELECT ec.id, ec.cluster_id, ec.summary, COALESCE(c.semantic_score, 0) AS semantic_score, \
+        "SELECT ec.id, ec.summary, COALESCE(c.semantic_score, 0) AS semantic_score, \
          ARRAY(SELECT isc.signal_id FROM engine_signal_clusters isc \
                WHERE isc.cluster_id = ec.cluster_id ORDER BY isc.created_at, isc.signal_id) AS signal_ids, \
-         ec.created_at, ec.updated_at FROM engine_cases ec \
+         ec.created_at FROM engine_cases ec \
          LEFT JOIN engine_clusters c ON c.id = ec.cluster_id \
          WHERE ec.engine_project_id = $1 ORDER BY ec.updated_at DESC, ec.id",
     )
@@ -823,10 +822,10 @@ async fn list_case_rows(
     let limit = query.limit.clamp(1, 100);
     let offset = query.offset.max(0);
     Ok(sqlx::query_as::<_, CaseRow>(
-        "SELECT ec.id, ec.cluster_id, ec.summary, COALESCE(c.semantic_score, 0) AS semantic_score, \
+        "SELECT ec.id, ec.summary, COALESCE(c.semantic_score, 0) AS semantic_score, \
          ARRAY(SELECT isc.signal_id FROM engine_signal_clusters isc \
                WHERE isc.cluster_id = ec.cluster_id ORDER BY isc.created_at, isc.signal_id) AS signal_ids, \
-         ec.created_at, ec.updated_at FROM engine_cases ec \
+         ec.created_at FROM engine_cases ec \
          LEFT JOIN engine_clusters c ON c.id = ec.cluster_id \
          WHERE ec.engine_project_id = $1 ORDER BY ec.updated_at DESC, ec.id LIMIT $2 OFFSET $3",
     )

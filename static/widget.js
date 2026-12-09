@@ -1,4 +1,4 @@
-/* QuickBit Widget IRIS Mascot v2 (~15KB gzip: ~5KB) */
+/* Iris-Bot Widget IRIS Mascot v2 (~15KB gzip: ~5KB) */
 (function () {
   'use strict';
 
@@ -84,7 +84,7 @@
 
   var CFG = {
     apiUrl: '/api/v1',
-    apiMode: 'quickbit',
+    apiMode: 'hosted',
     workspaceId: '',
     apiKey: '',
     anonymousId: '',
@@ -97,6 +97,12 @@
   // Server-controlled chat settings (populated after /verify).
   // model/stream only come from the server - the client cannot override them.
   var CHAT_CFG = { model: '', stream: true };
+
+  // 'quickbit' was the old name for the hosted API mode. Normalize it so the
+  // rest of the widget only compares against 'hosted' and 'engine'.
+  function _normalizeApiMode() {
+    if (CFG.apiMode === 'quickbit') CFG.apiMode = 'hosted';
+  }
 
   //  Parse script attributes at IIFE top level (before any verification) â”€â”€
   if (SCRIPT) {
@@ -113,6 +119,7 @@
     if (SCRIPT.getAttribute('data-theme')) CFG.theme = SCRIPT.getAttribute('data-theme');
     if (SCRIPT.getAttribute('data-primary-color')) CFG.primaryColor = SCRIPT.getAttribute('data-primary-color');
   }
+  _normalizeApiMode();
   // Fix relative apiUrl before verification uses it
   if (CFG.apiUrl.indexOf('//') === -1) {
     var _scriptOrigin = SCRIPT && SCRIPT.src ? SCRIPT.src.match(/^https?:\/\/[^\/]+/)[0] : '';
@@ -127,6 +134,7 @@
     ready: false,
     visible: false,
     mode: 'mascot',
+    conversationId: '',
     events: [],
     lastAnalyze: 0,
     lastInteraction: 0,
@@ -153,6 +161,13 @@
   };
 
   // DOM elements (lazy)
+  var _container = null;
+  var _canvas = null;
+  var _bubble = null;
+  var _options = null;
+  var _textarea = null;
+  var _closeBtn = null;
+  var _sendBtn = null;
   var _sending = false; // previne envio duplicado enquanto Iris responde
 
   // Localization (ALL texts come from server! No hardcoded strings.) â”€â”€â”€â”€â”€
@@ -178,8 +193,9 @@
 
   function _ensureDOM() {
     if (_container) return;
-    _container = document.createElement('quickbit-widget');
+    _container = document.createElement('iris-bot-widget');
     _container.id = 'qb-widget';
+    _container.className = 'qb-minimized qb-show';
 
     var isLeft = CFG.position === 'left';
     var posStyle = isLeft ? 'left:20px;right:auto;' : 'right:20px;left:auto;';
@@ -258,6 +274,7 @@
   }
 
   //CSS Adaptation
+  function _adaptCSS() {
     var s = getComputedStyle(document.documentElement);
     var isLight = CFG.theme === 'light';
     var vars = {
@@ -278,6 +295,7 @@
   var _lastScroll = 0, _idleTimer = 0;
 
   //Iris Contextual Reactions
+  function _isIrisAwake() {
     return window._iris && typeof window._iris.reactTo === 'function';
   }
 
@@ -653,7 +671,7 @@
     });
   }
 
-  // QuickBit Init
+  // Iris-Bot Init
   function _initIris() {
     if (!window.IrisMascot) {
       var s = document.createElement('script');
@@ -869,6 +887,23 @@
     }
   }
 
+  function _showToolStatus(state) {
+    var key = {
+      started: 'toolRunning',
+      awaiting_confirmation: 'toolAwaitingConfirmation',
+      completed: 'toolCompleted',
+      failed: 'toolFailed',
+    }[state];
+    if (!key) return;
+    var message = _getText(key);
+    if (!message) return;
+    if (window._iris) {
+      window._iris.setExpression(state === 'failed' ? 'sad' : 'thinking');
+      window._iris.say(message, 3500);
+    }
+    _showOverlay('textarea', message);
+  }
+
   function _sendText() {
     if (_sending) return; // â† bloqueia envio enquanto Iris estÃ¡ a responder
     if (window._iris) window._iris.notice();
@@ -992,6 +1027,7 @@
     }
     var payload = JSON.stringify({
       project_id: CFG.projectId || CFG.workspaceId || '',
+      conversation_id: S.conversationId || undefined,
       message: content,
       history: history.slice(-5),
       context: browserCtx,
@@ -1002,6 +1038,7 @@
     var accumulated = '';
     var expression = 'happy';
     var sources = [];
+    var streamError = false;
 
     fetch(CFG.apiUrl + '/widget/chat', {
       method: 'POST',
@@ -1018,6 +1055,14 @@
           if (result.done) {
             // Strip [SIGNAL]{...} from display text
             var cleanText = accumulated.replace(/\[SIGNAL\]\{.*?\}/g, '').trim();
+            if (streamError) {
+              var errorText = _getText('toolFailed') || (
+                _getLang() === 'pt'
+                  ? 'Não consegui responder agora. Verifica o provider do assistente na Console e tenta novamente.'
+                  : 'I could not get a reply. Check the assistant provider in the console and try again.'
+              );
+              cleanText = cleanText ? cleanText + '\n\n' + errorText : errorText;
+            }
 
             // Save final response
             history.push({ role: 'assistant', content: cleanText });
@@ -1042,6 +1087,7 @@
             if (line.indexOf('data: ') === 0) {
               try {
                 var data = JSON.parse(line.slice(6));
+                if (data.v !== undefined && data.v !== 1) continue;
                 if (data.type === 'token') {
                   accumulated += data.token;
                   // Strip [SIGNAL]{...} from progressive display
@@ -1050,8 +1096,13 @@
                     window._iris.say(progressiveClean, 120000);
                   }
                 } else if (data.type === 'done') {
+                  if (data.conversation_id) S.conversationId = data.conversation_id;
                   expression = data.expression || 'happy';
                   sources = data.sources || [];
+                } else if (data.type === 'tool_status' && data.v === 1) {
+                  _showToolStatus(data.state);
+                } else if (data.type === 'error') {
+                  streamError = true;
                 }
               } catch (e) {}
             }
@@ -1071,10 +1122,13 @@
       // Fallback to non-streaming (sÃ³ reativa _sending depois do fallback completar)
       _api('/widget/chat', {
         project_id: CFG.projectId || CFG.workspaceId || '',
+        conversation_id: S.conversationId || undefined,
         message: content,
         history: history.slice(-5),
+        stream: false,
       }).then(function (res) {
         if (res && res.reply) {
+          if (res.conversation_id) S.conversationId = res.conversation_id;
           var cleanReply = res.reply.replace(/\[SIGNAL\]\{.*?\}/g, '').trim();
           history.push({ role: 'assistant', content: cleanReply });
           S._chatHistory = history;
@@ -1115,6 +1169,7 @@
       if (SCRIPT.getAttribute('data-theme')) CFG.theme = SCRIPT.getAttribute('data-theme');
       if (SCRIPT.getAttribute('data-primary-color')) CFG.primaryColor = SCRIPT.getAttribute('data-primary-color');
     }
+    _normalizeApiMode();
 
     if (CFG.apiUrl.indexOf('//') === -1) {
       var scriptOrigin = SCRIPT && SCRIPT.src ? SCRIPT.src.match(/^https?:\/\/[^\/]+/)[0] : '';
@@ -1182,11 +1237,12 @@
     _checkReady();
   }
 
-  // â”€â”€ Public API (QuickBit global) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Public API (Iris-Bot global) ───────────────────────────────────────────
   var _initQueued = false;
 
   Q.init = function (opts) {
     if (opts) { for (var k in opts) if (CFG.hasOwnProperty(k)) CFG[k] = opts[k]; }
+    _normalizeApiMode();
     if (S.ready || _initQueued || !CFG.apiKey) return;
     _initQueued = true;
 
@@ -1210,6 +1266,7 @@
     for (var k in opts) {
       if (CFG.hasOwnProperty(k) && CFG[k] !== opts[k]) { CFG[k] = opts[k]; changed = true; }
     }
+    _normalizeApiMode();
     if (!S.ready) { Q.init(); return; }
     if (changed && window._iris && CFG.primaryColor) {
       window._iris.colors.primary = CFG.primaryColor;
@@ -1221,6 +1278,7 @@
   Q.destroy = function () {
     S.ready = false;
     _initQueued = false;
+    S.conversationId = '';
     if (window._iris) {
       window._iris.detach();
       window._iris = null;
@@ -1248,8 +1306,9 @@
 
   Q.setAnonymousId = function (id) { CFG.anonymousId = id; };
 
-  window.QBWidget = Q;
-  window.QuickBit = Q;  // alias moderno
+  window.IrisBot = Q;
+  window.QBWidget = Q;  // legacy aliases
+  window.QuickBit = Q;
 
   // Auto-init only with data-api-key (legacy data-workspace-id mode removed)
   if (SCRIPT) {

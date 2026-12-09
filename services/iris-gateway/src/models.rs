@@ -1,0 +1,183 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ProjectRow {
+    pub id: Uuid,
+    pub engine_project_id: Uuid,
+    pub name: String,
+    pub allowed_origins: Value,
+    pub widget_key: String,
+    pub engine_service_key_enc: String,
+    pub assistant_name: String,
+    pub system_prompt: String,
+    pub greeting: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectView {
+    pub id: Uuid,
+    pub engine_project_id: Uuid,
+    pub name: String,
+    pub allowed_origins: Vec<String>,
+    pub widget_key: String,
+    pub assistant_name: String,
+    pub system_prompt: String,
+    pub greeting: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl ProjectRow {
+    pub fn view(&self) -> ProjectView {
+        ProjectView {
+            id: self.id,
+            engine_project_id: self.engine_project_id,
+            name: self.name.clone(),
+            allowed_origins: origins(&self.allowed_origins),
+            widget_key: self.widget_key.clone(),
+            assistant_name: self.assistant_name.clone(),
+            system_prompt: self.system_prompt.clone(),
+            greeting: self.greeting.clone(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateProject {
+    pub name: String,
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+    #[serde(default)]
+    pub assistant_name: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub greeting: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateProject {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub allowed_origins: Option<Vec<String>>,
+    #[serde(default)]
+    pub assistant_name: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub greeting: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HistoryMessage {
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChatRequest {
+    pub message: String,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub conversation_id: Option<Uuid>,
+    #[serde(default)]
+    pub visitor_id: Option<String>,
+    #[serde(default)]
+    pub context: Option<Value>,
+    /// Only used to bootstrap a brand new conversation from a legacy widget
+    /// that does not yet send a conversation id. The Gateway owns history once
+    /// the conversation exists.
+    #[serde(default)]
+    pub history: Vec<HistoryMessage>,
+    #[serde(default)]
+    pub stream: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnalyzeRequest {
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub anonymous_id: Option<String>,
+    #[serde(default)]
+    pub events: Vec<Value>,
+    #[serde(default)]
+    pub context: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SignalCreate {
+    pub content: String,
+    #[serde(default = "default_signal_source")]
+    pub source: String,
+    #[serde(default)]
+    pub metadata: Value,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct ConversationRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub visitor_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct MessageRow {
+    pub id: i64,
+    pub role: String,
+    pub content: String,
+    pub tool_calls: Option<Value>,
+    pub tool_call_id: Option<String>,
+    pub name: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ConversationView {
+    pub id: Uuid,
+    pub visitor_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub message_count: i64,
+    pub last_message: Option<String>,
+}
+
+pub fn origins(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn default_signal_source() -> String {
+    "widget".to_owned()
+}
+
+pub fn default_system_prompt(project_name: &str) -> String {
+    format!(
+        "You are Iris, the assistant embedded in {project_name}. Be concise, warm, and helpful. \
+         Answer using the page context and the conversation. When the user asks what to build, fix, \
+         or prioritize next, call the get_decisions tool and explain the result instead of inventing \
+         metrics. Never claim to have performed actions you did not perform."
+    )
+}
+
+pub fn default_greeting() -> String {
+    "Olá! Sou a Iris. Em que posso ajudar?".to_owned()
+}

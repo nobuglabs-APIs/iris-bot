@@ -1,9 +1,18 @@
+[workspace]
+members = [
+    "crates/iris-bot-engine",
+    "crates/iris-bot-internal",
+    "services/iris-gateway",
+    "services/llm-gateway",
+]
+resolver = "2"
+
 [package]
-name = "quickbitlive-engine-api"
+name = "iris-bot-engine-api"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
-description = "Standalone HTTP API for the QuickBit Live signal engine"
+description = "Standalone HTTP API for the Iris-Bot signal engine"
 
 [dependencies]
 actix-web = "4"
@@ -14,15 +23,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"
 blake2 = "0.10"
-sqlx = {
-    version = "0.8",
-    default-features = false,
-    features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros", "migrate"],
-}
 tokio = { version = "1", features = ["fs", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-quickbit-engine = { path = "crates/quickbit-engine" }
+iris-bot-engine = { path = "crates/iris-bot-engine" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dependencies.sqlx]
+version = "0.8"
+default-features = false
+features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros", "migrate"]

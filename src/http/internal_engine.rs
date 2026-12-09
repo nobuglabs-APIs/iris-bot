@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use actix_web::{post, web, HttpRequest, HttpResponse};
-use quickbit_engine::{process_with_llm, LlmClient, Signal};
+use iris_bot_engine::{process_with_llm, LlmClient, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -49,7 +49,9 @@ impl EngineRuntime {
         Ok(Self {
             llm: LlmClient::from_env()
                 .map_err(|_| std::io::Error::other("failed to initialize LLM HTTP client"))?,
-            mode: env::var("QUICKBIT_ENRICH_LLM").unwrap_or_else(|_| "auto".to_owned()),
+            mode: env::var("IRIS_BOT_ENRICH_LLM")
+                .or_else(|_| env::var("QUICKBIT_ENRICH_LLM"))
+                .unwrap_or_else(|_| "auto".to_owned()),
             cluster_similarity_threshold: cluster_similarity_threshold_from_env()?,
             embedding_service,
         })
@@ -62,7 +64,7 @@ impl EngineRuntime {
     pub(crate) async fn process(&self, signal: Signal) -> Signal {
         let mut signal = process_with_llm(signal, &self.mode, &self.llm).await;
         if let Some(service) = &self.embedding_service {
-            let text = quickbit_engine::signal_semantic_text(&signal);
+            let text = iris_bot_engine::signal_semantic_text(&signal);
             if let Some(embedding) = service.embed(&text).await {
                 signal.embedding = embedding;
             }

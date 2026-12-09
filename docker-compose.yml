@@ -1,0 +1,161 @@
+# Iris-Bot — standalone vertical slice.
+#
+#   docker compose up --build
+#   open http://localhost:8080
+#
+# The defaults below are for local development only. Copy .env.example to .env
+# and replace every secret before exposing this stack to a network.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: iris
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iris_dev_password}
+      POSTGRES_DB: iris
+    volumes:
+      - iris-postgres:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iris -d iris"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [iris]
+
+  engine:
+    build:
+      context: .
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: iris-bot-engine-api
+    restart: unless-stopped
+    environment:
+      ENGINE_DATABASE_URL: postgresql://iris:${POSTGRES_PASSWORD:-iris_dev_password}@postgres:5432/iris_engine
+      ENGINE_ADMIN_TOKEN: ${ENGINE_ADMIN_TOKEN:-dev-engine-admin-token-change-me}
+      ENGINE_WORKER_CONCURRENCY: ${ENGINE_WORKER_CONCURRENCY:-2}
+      ENGINE_CLUSTER_SIMILARITY_THRESHOLD: ${ENGINE_CLUSTER_SIMILARITY_THRESHOLD:-0.72}
+      IRIS_BOT_ENRICH_LLM: ${IRIS_BOT_ENRICH_LLM:-off}
+      IRIS_BOT_HOST: 0.0.0.0
+      IRIS_BOT_PORT: "8081"
+      CORS_ORIGINS: ${ENGINE_CORS_ORIGINS:-*}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
+    ports:
+      - "${ENGINE_PORT:-8081}:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/service", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks: [iris]
+
+  llm-gateway:
+    build:
+      context: .
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: iris-bot-llm-gateway
+    restart: unless-stopped
+    environment:
+      LLM_GATEWAY_DATABASE_URL: postgresql://iris:${POSTGRES_PASSWORD:-iris_dev_password}@postgres:5432/iris_llm
+      LLM_GATEWAY_HOST: 0.0.0.0
+      LLM_GATEWAY_PORT: "8082"
+      LLM_ADMIN_TOKEN: ${LLM_ADMIN_TOKEN:-dev-llm-admin-token-change-me}
+      IRIS_INTERNAL_SIGNING_KEY: ${IRIS_INTERNAL_SIGNING_KEY:-dev-internal-signing-key-32-bytes-minimum}
+      LLM_ENCRYPTION_KEY: ${LLM_ENCRYPTION_KEY:-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_DAILY_TOKEN_LIMIT: ${LLM_DAILY_TOKEN_LIMIT:-0}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [iris]
+
+  runtime:
+    build:
+      context: .
+      dockerfile: services/iris-runtime/Dockerfile
+    restart: unless-stopped
+    environment:
+      LLM_GATEWAY_URL: http://llm-gateway:8082
+      IRIS_INTERNAL_SIGNING_KEY: ${IRIS_INTERNAL_SIGNING_KEY:-dev-internal-signing-key-32-bytes-minimum}
+      IRIS_TURN_TIMEOUT_SECONDS: ${IRIS_TURN_TIMEOUT_SECONDS:-130}
+      PORT: "8083"
+    depends_on:
+      llm-gateway:
+        condition: service_healthy
+    networks: [iris]
+
+  gateway:
+    build:
+      context: .
+      dockerfile: docker/rust-service.Dockerfile
+      args:
+        PACKAGE: iris-bot-gateway
+    restart: unless-stopped
+    environment:
+      GATEWAY_DATABASE_URL: postgresql://iris:${POSTGRES_PASSWORD:-iris_dev_password}@postgres:5432/iris_gateway
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: "8088"
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:-dev-gateway-admin-token-change-me}
+      GATEWAY_PUBLIC_URL: ${GATEWAY_PUBLIC_URL:-http://localhost:8088}
+      GATEWAY_ENCRYPTION_KEY: ${GATEWAY_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      IRIS_INTERNAL_SIGNING_KEY: ${IRIS_INTERNAL_SIGNING_KEY:-dev-internal-signing-key-32-bytes-minimum}
+      ENGINE_BASE_URL: http://engine:8081
+      ENGINE_ADMIN_TOKEN: ${ENGINE_ADMIN_TOKEN:-dev-engine-admin-token-change-me}
+      LLM_GATEWAY_URL: http://llm-gateway:8082
+      LLM_ADMIN_TOKEN: ${LLM_ADMIN_TOKEN:-dev-llm-admin-token-change-me}
+      RUNTIME_URL: http://runtime:8083
+      IRIS_TURN_TTL_SECONDS: ${IRIS_TURN_TTL_SECONDS:-120}
+      IRIS_MAX_TOOL_ROUNDS: ${IRIS_MAX_TOOL_ROUNDS:-4}
+      IRIS_REQUEST_TIMEOUT_SECONDS: ${IRIS_REQUEST_TIMEOUT_SECONDS:-60}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
+    ports:
+      - "${GATEWAY_PORT:-8088}:8088"
+    depends_on:
+      engine:
+        condition: service_healthy
+      llm-gateway:
+        condition: service_healthy
+      runtime:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8088/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [iris]
+
+  console:
+    build:
+      context: .
+      dockerfile: apps/console/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${CONSOLE_PORT:-8080}:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    networks: [iris]
+volumes:
+  iris-postgres:
+
+networks:
+  iris:
+    driver: bridge

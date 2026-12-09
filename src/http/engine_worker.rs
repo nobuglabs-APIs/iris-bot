@@ -1,5 +1,5 @@
 use super::EngineRuntime;
-use quickbit_engine::{
+use iris_bot_engine::{
     best_cluster_with_members, relate_signals, update_centroid, CaseAggregate, CaseSummary,
     ClusterCandidate, Signal,
 };
