@@ -32,6 +32,10 @@
     conversations: [],
     tools: [],
     audit: [],
+    knowledge: [],
+    mcpServers: [],
+    mcpTools: [],
+    approvals: [],
     tab: "overview",
   };
 
@@ -173,6 +177,9 @@
       api(`/v1/admin/projects/${projectId}/conversations`),
       api(`/v1/admin/projects/${projectId}/tools`),
       api(`/v1/admin/projects/${projectId}/audit?limit=20`),
+      api(`/v1/admin/projects/${projectId}/knowledge`),
+      api(`/v1/admin/projects/${projectId}/mcp/servers`),
+      api(`/v1/admin/projects/${projectId}/approvals?limit=50`),
     ]);
 
     const value = (index, fallback) =>
@@ -189,8 +196,16 @@
     state.conversations = value(6, { data: [] }).data || [];
     state.tools = value(7, { data: [] }).data || [];
     state.audit = value(8, { data: [] }).data || [];
+    state.knowledge = value(9, { data: [] }).data || [];
+    state.mcpServers = value(10, { data: [] }).data || [];
+    state.approvals = value(11, { data: [] }).data || [];
+    state.mcpTools = state.mcpServers.flatMap((server) => server.tools || []);
 
-    if (changed) resetToolForm();
+    if (changed) {
+      resetToolForm();
+      resetKnowledgeForm();
+      resetMcpForm();
+    }
 
     if (!state.projects.some((project) => project.id === state.project.id)) {
       state.projects.unshift(state.project);
@@ -224,6 +239,8 @@
     renderSignals();
     renderWidget();
     renderTools();
+    renderKnowledge();
+    renderMcp();
     renderSettings();
   }
 
@@ -509,6 +526,9 @@
     $("#settings-assistant").value = project.assistant_name || "Iris";
     $("#settings-greeting").value = project.greeting || "";
     $("#settings-prompt").value = project.system_prompt || "";
+    $("#settings-instructions").value = project.instructions || "";
+    $("#settings-chat-rate").value = String(project.chat_rate_limit_per_minute ?? 60);
+    $("#settings-visitor-rate").value = String(project.visitor_rate_limit_per_minute ?? 20);
   }
 
   async function saveSettings(event) {
@@ -532,6 +552,9 @@
           assistant_name: $("#settings-assistant").value.trim(),
           greeting: $("#settings-greeting").value.trim(),
           system_prompt: $("#settings-prompt").value.trim(),
+          instructions: $("#settings-instructions").value.trim(),
+          chat_rate_limit_per_minute: Number($("#settings-chat-rate").value || 60),
+          visitor_rate_limit_per_minute: Number($("#settings-visitor-rate").value || 20),
         },
       });
       setMessage($("#settings-message"), "Settings saved.", "ok");
@@ -736,6 +759,368 @@
     }
   }
 
+  // ── Knowledge & taxonomy ───────────────────────────────────────────────────
+
+  function renderKnowledge() {
+    const container = $("#knowledge");
+    container.innerHTML = "";
+    if (!state.knowledge.length) {
+      container.innerHTML = `<div class="empty">No documents yet. Add one so the assistant answers with your product facts.</div>`;
+    } else {
+      for (const entry of state.knowledge) {
+        const card = document.createElement("div");
+        card.className = "item";
+        card.innerHTML = `
+          <div class="item-head">
+            <span class="item-title">${escapeHtml(entry.title)}</span>
+            <span class="badge ${entry.enabled ? "badge-ok" : ""}">${entry.enabled ? "enabled" : "disabled"}</span>
+          </div>
+          <div class="item-body">${escapeHtml(entry.content)}</div>
+          <div class="item-meta">${formatDate(entry.created_at)}</div>
+          <div class="tool-actions"></div>`;
+        const actions = card.querySelector(".tool-actions");
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "btn btn-small";
+        edit.textContent = "Edit";
+        edit.addEventListener("click", () => editKnowledge(entry));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "btn btn-small btn-ghost";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", () => deleteKnowledge(entry));
+        actions.append(edit, remove);
+        container.appendChild(card);
+      }
+    }
+
+    const taxonomy = state.project?.taxonomy;
+    $("#taxonomy-json").value = JSON.stringify(
+      Array.isArray(taxonomy) && taxonomy.length ? taxonomy : [],
+      null,
+      2,
+    );
+  }
+
+  function resetKnowledgeForm() {
+    $("#knowledge-id").value = "";
+    $("#knowledge-form-title").textContent = "New document";
+    $("#knowledge-title").value = "";
+    $("#knowledge-content").value = "";
+    $("#knowledge-enabled").checked = true;
+    setMessage($("#knowledge-form-message"), "");
+  }
+
+  function editKnowledge(document) {
+    $("#knowledge-id").value = document.id;
+    $("#knowledge-form-title").textContent = `Edit ${document.title}`;
+    $("#knowledge-title").value = document.title || "";
+    $("#knowledge-content").value = document.content || "";
+    $("#knowledge-enabled").checked = document.enabled !== false;
+    setMessage($("#knowledge-form-message"), "");
+    $("#knowledge-title").focus();
+  }
+
+  async function saveKnowledge(event) {
+    event.preventDefault();
+    const projectId = state.project?.id;
+    if (!projectId) {
+      setMessage($("#knowledge-form-message"), "Connect to the Gateway and select a project first.", "error");
+      return;
+    }
+    const knowledgeId = $("#knowledge-id").value;
+    const body = {
+      title: $("#knowledge-title").value.trim(),
+      content: $("#knowledge-content").value.trim(),
+      enabled: $("#knowledge-enabled").checked,
+    };
+    try {
+      setMessage($("#knowledge-form-message"), "Saving…");
+      await api(
+        `/v1/admin/projects/${projectId}/knowledge${knowledgeId ? `/${knowledgeId}` : ""}`,
+        { method: knowledgeId ? "PATCH" : "POST", body },
+      );
+      resetKnowledgeForm();
+      await selectProject(projectId);
+      setMessage($("#knowledge-form-message"), "Document saved.", "ok");
+    } catch (error) {
+      setMessage($("#knowledge-form-message"), error.message, "error");
+    }
+  }
+
+  async function deleteKnowledge(document) {
+    if (!window.confirm(`Delete document "${document.title}"?`)) return;
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    try {
+      await api(`/v1/admin/projects/${projectId}/knowledge/${document.id}`, { method: "DELETE" });
+      toast("Document deleted.");
+      resetKnowledgeForm();
+      await selectProject(projectId);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  async function saveTaxonomy(event) {
+    event.preventDefault();
+    const projectId = state.project?.id;
+    if (!projectId) {
+      setMessage($("#taxonomy-message"), "Connect to the Gateway and select a project first.", "error");
+      return;
+    }
+    let taxonomy;
+    try {
+      taxonomy = JSON.parse($("#taxonomy-json").value || "[]");
+    } catch {
+      setMessage($("#taxonomy-message"), "Taxonomy must be valid JSON.", "error");
+      return;
+    }
+    try {
+      setMessage($("#taxonomy-message"), "Saving…");
+      await api(`/v1/admin/projects/${projectId}`, {
+        method: "PATCH",
+        body: { taxonomy },
+      });
+      setMessage($("#taxonomy-message"), "Taxonomy saved.", "ok");
+      await loadProjects();
+    } catch (error) {
+      setMessage($("#taxonomy-message"), error.message, "error");
+    }
+  }
+
+  // ── MCP ────────────────────────────────────────────────────────────────────
+
+  function renderMcp() {
+    const container = $("#mcp-servers");
+    container.innerHTML = "";
+    if (!state.mcpServers.length) {
+      container.innerHTML = `<div class="empty">No MCP servers registered for this project.</div>`;
+    } else {
+      for (const server of state.mcpServers) {
+        const card = document.createElement("div");
+        card.className = "item";
+        card.innerHTML = `
+          <div class="item-head">
+            <span class="item-title">${escapeHtml(server.name)}</span>
+            <span class="badge ${server.enabled ? "badge-ok" : ""}">${server.enabled ? "enabled" : "disabled"}</span>
+          </div>
+          <div class="item-meta">${escapeHtml(server.url)} · ${(server.tools || []).length} tool(s)${server.protocol_version ? ` · ${escapeHtml(server.protocol_version)}` : ""}</div>
+          <div class="tool-actions"></div>`;
+        const actions = card.querySelector(".tool-actions");
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "btn btn-small";
+        edit.textContent = "Edit";
+        edit.addEventListener("click", () => editMcpServer(server));
+        const refresh = document.createElement("button");
+        refresh.type = "button";
+        refresh.className = "btn btn-small";
+        refresh.textContent = "Refresh tools";
+        refresh.addEventListener("click", () => refreshMcpServer(server));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "btn btn-small btn-ghost";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", () => deleteMcpServer(server));
+        actions.append(edit, refresh, remove);
+        container.appendChild(card);
+      }
+    }
+
+    const tools = $("#mcp-tools");
+    tools.innerHTML = "";
+    if (!state.mcpTools.length) {
+      tools.innerHTML = `<div class="empty">No MCP tools discovered yet.</div>`;
+    } else {
+      for (const tool of state.mcpTools) {
+        const card = document.createElement("div");
+        card.className = "item";
+        card.innerHTML = `
+          <div class="item-head">
+            <span class="item-title">${escapeHtml(tool.name)}</span>
+            <span class="badge ${tool.enabled ? "badge-ok" : ""}">${tool.enabled ? "enabled" : "disabled"}</span>
+          </div>
+          <div class="item-body">${escapeHtml(tool.description || "")}</div>
+          <div class="item-meta">${escapeHtml(tool.qualified_name)}</div>
+          <div class="tool-actions"></div>`;
+        const actions = card.querySelector(".tool-actions");
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "btn btn-small";
+        toggle.textContent = tool.enabled ? "Disable" : "Enable";
+        toggle.addEventListener("click", () => updateMcpTool(tool, { enabled: !tool.enabled }));
+        const approval = document.createElement("button");
+        approval.type = "button";
+        approval.className = "btn btn-small";
+        approval.textContent = tool.requires_approval ? "Approval off" : "Require approval";
+        approval.addEventListener("click", () =>
+          updateMcpTool(tool, { requires_approval: !tool.requires_approval }),
+        );
+        actions.append(toggle, approval);
+        tools.appendChild(card);
+      }
+    }
+
+    const approvals = $("#approvals");
+    approvals.innerHTML = "";
+    if (!state.approvals.length) {
+      approvals.innerHTML = `<div class="empty">No approval requests.</div>`;
+    } else {
+      for (const approval of state.approvals) {
+        const card = document.createElement("div");
+        card.className = "item";
+        card.innerHTML = `
+          <div class="item-head">
+            <span class="item-title">${escapeHtml(approval.tool_name)}</span>
+            <span class="badge ${approval.status === "pending" ? "badge-high" : "badge-ok"}">${escapeHtml(approval.status)}</span>
+          </div>
+          <div class="item-body">${escapeHtml(JSON.stringify(approval.arguments || {}))}</div>
+          <div class="item-meta">${formatDate(approval.requested_at)}</div>
+          <div class="tool-actions"></div>`;
+        const actions = card.querySelector(".tool-actions");
+        if (approval.status === "pending") {
+          const approve = document.createElement("button");
+          approve.type = "button";
+          approve.className = "btn btn-small btn-primary";
+          approve.textContent = "Approve";
+          approve.addEventListener("click", () => decideApproval(approval, "approve"));
+          const deny = document.createElement("button");
+          deny.type = "button";
+          deny.className = "btn btn-small btn-ghost";
+          deny.textContent = "Deny";
+          deny.addEventListener("click", () => decideApproval(approval, "deny"));
+          actions.append(approve, deny);
+        }
+        approvals.appendChild(card);
+      }
+    }
+  }
+
+  function resetMcpForm() {
+    $("#mcp-id").value = "";
+    $("#mcp-form-title").textContent = "New MCP server";
+    $("#mcp-name").value = "";
+    $("#mcp-url").value = "";
+    $("#mcp-headers").value = "";
+    $("#mcp-headers").placeholder = '{"Authorization": "Bearer ..."}';
+    $("#mcp-enabled").checked = true;
+    setMessage($("#mcp-form-message"), "");
+  }
+
+  function editMcpServer(server) {
+    $("#mcp-id").value = server.id;
+    $("#mcp-form-title").textContent = `Edit ${server.name}`;
+    $("#mcp-name").value = server.name || "";
+    $("#mcp-url").value = server.url || "";
+    $("#mcp-headers").value = "";
+    $("#mcp-headers").placeholder = server.has_headers
+      ? `Stored: ${(server.header_names || []).join(", ") || "headers"}. Leave blank to keep.`
+      : '{"Authorization": "Bearer ..."}';
+    $("#mcp-enabled").checked = server.enabled !== false;
+    setMessage($("#mcp-form-message"), "");
+    $("#mcp-name").focus();
+  }
+
+  async function saveMcpServer(event) {
+    event.preventDefault();
+    const projectId = state.project?.id;
+    if (!projectId) {
+      setMessage($("#mcp-form-message"), "Connect to the Gateway and select a project first.", "error");
+      return;
+    }
+    const body = {
+      name: $("#mcp-name").value.trim(),
+      url: $("#mcp-url").value.trim(),
+      enabled: $("#mcp-enabled").checked,
+    };
+    const headers = $("#mcp-headers").value.trim();
+    if (headers) {
+      try {
+        body.headers = JSON.parse(headers);
+      } catch {
+        setMessage($("#mcp-form-message"), "Headers must be valid JSON.", "error");
+        return;
+      }
+    }
+    const serverId = $("#mcp-id").value;
+    try {
+      setMessage($("#mcp-form-message"), "Saving…");
+      const response = await api(
+        `/v1/admin/projects/${projectId}/mcp/servers${serverId ? `/${serverId}` : ""}`,
+        { method: serverId ? "PATCH" : "POST", body },
+      );
+      const discoveryError = response.server?.discovery_error;
+      resetMcpForm();
+      await selectProject(projectId);
+      setMessage(
+        $("#mcp-form-message"),
+        discoveryError ? `Server saved, but discovery failed: ${discoveryError}` : "Server saved.",
+        discoveryError ? "error" : "ok",
+      );
+    } catch (error) {
+      setMessage($("#mcp-form-message"), error.message, "error");
+    }
+  }
+
+  async function refreshMcpServer(server) {
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    setMessage($("#mcp-message"), "Refreshing tools…");
+    try {
+      const response = await api(
+        `/v1/admin/projects/${projectId}/mcp/servers/${server.id}/refresh`,
+        { method: "POST" },
+      );
+      await selectProject(projectId);
+      setMessage($("#mcp-message"), `${(response.tools || []).length} tool(s) discovered.`, "ok");
+    } catch (error) {
+      setMessage($("#mcp-message"), error.message, "error");
+    }
+  }
+
+  async function updateMcpTool(tool, changes) {
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    try {
+      await api(`/v1/admin/projects/${projectId}/mcp/tools/${tool.id}`, {
+        method: "PATCH",
+        body: changes,
+      });
+      await selectProject(projectId);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  async function decideApproval(approval, decision) {
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    try {
+      await api(`/v1/admin/projects/${projectId}/approvals/${approval.id}/${decision}`, {
+        method: "POST",
+      });
+      toast(`Tool call ${decision}d.`);
+      await selectProject(projectId);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  async function deleteMcpServer(server) {
+    if (!window.confirm(`Delete MCP server "${server.name}" and its tools?`)) return;
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    try {
+      await api(`/v1/admin/projects/${projectId}/mcp/servers/${server.id}`, { method: "DELETE" });
+      toast("MCP server deleted.");
+      resetMcpForm();
+      await selectProject(projectId);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
   // ── Dialogs & events ──────────────────────────────────────────────────────
 
   function openConnectionDialog(prefill = true) {
@@ -767,6 +1152,8 @@
       allowed_origins: origins,
       assistant_name: $("#project-assistant-input").value.trim() || "Iris",
       greeting: $("#project-greeting-input").value.trim(),
+      chat_rate_limit_per_minute: 60,
+      visitor_rate_limit_per_minute: 20,
     };
     const prompt = $("#project-prompt-input").value.trim();
     if (prompt) body.system_prompt = prompt;
@@ -886,6 +1273,11 @@
     $("#tool-form").addEventListener("submit", saveTool);
     $("#tool-reset").addEventListener("click", resetToolForm);
     $("#tool-test").addEventListener("click", testSavedTool);
+    $("#knowledge-form").addEventListener("submit", saveKnowledge);
+    $("#knowledge-reset").addEventListener("click", resetKnowledgeForm);
+    $("#taxonomy-form").addEventListener("submit", saveTaxonomy);
+    $("#mcp-form").addEventListener("submit", saveMcpServer);
+    $("#mcp-reset").addEventListener("click", resetMcpForm);
 
     $("#llm-provider").addEventListener("change", (event) => {
       const defaults = PROVIDERS[event.target.value];

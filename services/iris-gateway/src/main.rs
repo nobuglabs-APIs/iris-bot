@@ -1,7 +1,10 @@
 mod config;
 mod error;
 mod http;
+mod knowledge;
+mod mcp;
 mod models;
+mod ratelimit;
 mod tools;
 
 use actix_cors::Cors;

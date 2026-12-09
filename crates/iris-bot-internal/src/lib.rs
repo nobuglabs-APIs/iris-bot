@@ -253,9 +253,27 @@ mod tests {
     fn turn_token_rejects_tampering() {
         let secret = b"0123456789abcdef0123456789abcdef";
         let token = sign_turn(secret, "project-a", "conversation-b", 60).unwrap();
-        let mut tampered = token.into_bytes();
-        let last = tampered.len() - 1;
-        tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+
+        // Tamper with the payload. The signature is computed over the encoded
+        // payload, so any change must invalidate it.
+        let mut tampered = token.clone();
+        let dot = tampered.find('.').expect("token shape");
+        let index = dot / 2;
+        let byte = tampered.as_bytes()[index];
+        tampered.replace_range(
+            index..index + 1,
+            &if byte == b'A' { "B" } else { "A" }.to_owned(),
+        );
+        assert!(verify_turn(secret, &tampered).is_err());
+
+        // Tamper with the signature. The last base64 character only carries two
+        // significant bits, so flipping it can decode to the same bytes; use a
+        // character in the middle of the signature instead.
+        let mut tampered = token.clone().into_bytes();
+        let signature_start = token.rfind('.').expect("token shape") + 1;
+        let index = signature_start + 5;
+        let byte = tampered[index];
+        tampered[index] = if byte == b'A' { b'B' } else { b'A' };
         let tampered = String::from_utf8(tampered).unwrap();
         assert!(verify_turn(secret, &tampered).is_err());
     }

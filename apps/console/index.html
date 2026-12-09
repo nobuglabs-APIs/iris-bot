@@ -74,6 +74,8 @@
           <button class="tab" data-tab="signals" type="button">Signals</button>
           <button class="tab" data-tab="widget" type="button">Widget</button>
           <button class="tab" data-tab="tools" type="button">Tools</button>
+          <button class="tab" data-tab="knowledge" type="button">Knowledge</button>
+          <button class="tab" data-tab="mcp" type="button">MCP</button>
           <button class="tab" data-tab="settings" type="button">Settings</button>
         </nav>
 
@@ -314,6 +316,127 @@
           </article>
         </section>
 
+        <section class="panel" data-panel="knowledge">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>Knowledge base</h3>
+                <span class="hint">Injected into the system prompt</span>
+              </div>
+              <p class="muted">
+                Documents are matched against the visitor message and added to the prompt as trusted
+                reference material. Keep them short and factual.
+              </p>
+              <div id="knowledge" class="stack"></div>
+              <p id="knowledge-message" class="message" role="status"></p>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3 id="knowledge-form-title">New document</h3>
+                <button id="knowledge-reset" class="btn btn-small" type="button">New</button>
+              </div>
+              <form id="knowledge-form" class="form">
+                <input id="knowledge-id" type="hidden" />
+                <label>Title
+                  <input id="knowledge-title" name="title" placeholder="Shipping policy" required maxlength="200" />
+                </label>
+                <label>Content
+                  <textarea id="knowledge-content" name="content" rows="8" placeholder="Orders ship in two business days..." required></textarea>
+                </label>
+                <label class="check">
+                  <input id="knowledge-enabled" name="enabled" type="checkbox" checked /> Enabled
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save document</button>
+                </div>
+                <p id="knowledge-form-message" class="message" role="status"></p>
+              </form>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Taxonomy</h3>
+              <span class="hint">Project-specific categories</span>
+            </div>
+            <p class="muted">
+              Declare the categories this project speaks in. The assistant uses them to classify
+              issues and to keep its vocabulary consistent with the host product.
+            </p>
+            <form id="taxonomy-form" class="form">
+              <label>Categories (JSON array)
+                <textarea id="taxonomy-json" name="taxonomy" rows="8" spellcheck="false">[
+  { "name": "checkout", "description": "Cart, payment, and order placement.", "keywords": ["cart", "payment"] }
+]</textarea>
+              </label>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Save taxonomy</button>
+              </div>
+              <p id="taxonomy-message" class="message" role="status"></p>
+            </form>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="mcp">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>MCP servers</h3>
+                <span class="hint">Streamable HTTP</span>
+              </div>
+              <p class="muted">
+                Register a Model Context Protocol server. The Gateway discovers its tools and keeps
+                credentials encrypted. The demo stack ships one at
+                <code>http://mcp-demo:8091/mcp</code>.
+              </p>
+              <div id="mcp-servers" class="stack"></div>
+              <p id="mcp-message" class="message" role="status"></p>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3 id="mcp-form-title">New MCP server</h3>
+                <button id="mcp-reset" class="btn btn-small" type="button">New</button>
+              </div>
+              <form id="mcp-form" class="form">
+                <input id="mcp-id" type="hidden" />
+                <label>Name
+                  <input id="mcp-name" name="name" placeholder="demo" required maxlength="24" />
+                </label>
+                <label>URL
+                  <input id="mcp-url" name="url" placeholder="http://mcp-demo:8091/mcp" required />
+                </label>
+                <label>Headers (JSON, write-only)
+                  <textarea id="mcp-headers" name="headers" rows="3" spellcheck="false" placeholder='{"Authorization": "Bearer ..."}'></textarea>
+                </label>
+                <label class="check">
+                  <input id="mcp-enabled" name="enabled" type="checkbox" checked /> Enabled
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save server</button>
+                </div>
+                <p id="mcp-form-message" class="message" role="status"></p>
+              </form>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Tool grants</h3>
+              <span class="hint">Enable tools and require approval</span>
+            </div>
+            <p class="muted">
+              Only enabled tools reach the assistant. Tools that require approval wait for an
+              operator decision in this console before they run.
+            </p>
+            <div id="mcp-tools" class="stack"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>Approval queue</h3>
+              <span class="hint">Pending tool calls</span>
+            </div>
+            <div id="approvals" class="stack"></div>
+          </article>
+        </section>
+
         <section class="panel" data-panel="settings">
           <article class="card">
             <div class="card-head">
@@ -335,6 +458,17 @@
               <label>System prompt
                 <textarea id="settings-prompt" name="system_prompt" rows="6"></textarea>
               </label>
+              <label>Host instructions
+                <textarea id="settings-instructions" name="instructions" rows="4" placeholder="Rules the assistant must follow for this project."></textarea>
+              </label>
+              <div class="form-row">
+                <label>Chat rate limit (per minute)
+                  <input id="settings-chat-rate" name="chat_rate_limit_per_minute" type="number" min="1" max="10000" step="1" value="60" />
+                </label>
+                <label>Visitor rate limit (per minute)
+                  <input id="settings-visitor-rate" name="visitor_rate_limit_per_minute" type="number" min="1" max="10000" step="1" value="20" />
+                </label>
+              </div>
               <div class="form-actions">
                 <button class="btn btn-primary" type="submit">Save settings</button>
               </div>

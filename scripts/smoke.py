@@ -7,9 +7,10 @@ Runs against a stack started with `docker compose up --build`:
 
 It creates a project through the Gateway, configures the offline mock provider,
 sends a friction message, asks what to build next, and verifies that the Engine
-returned at least one ranked decision. It also registers a custom HTTP tool,
-executes it, and checks the audit trail. The created project is left in place so
-it can be inspected in the console.
+returned at least one ranked decision. It also exercises the extensibility
+surface: custom HTTP tools, project knowledge and taxonomy, MCP discovery and
+execution, tool approvals, chat rate limits, and the audit trail. The created
+project is left in place so it can be inspected in the console.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ ADMIN_TOKEN = os.environ.get("GATEWAY_ADMIN_TOKEN") or ENV.get(
 # Reachable from inside the Compose network. Override when running the smoke
 # test against a deployment where the console has a different hostname.
 TOOL_URL = os.environ.get("IRIS_SMOKE_TOOL_URL", "http://console/demo/tool.json")
+MCP_URL = os.environ.get("IRIS_SMOKE_MCP_URL", "http://mcp-demo:8091/mcp")
 
 
 def request(
@@ -238,6 +240,158 @@ def main() -> int:
     if not {"tool_call", "tool_test"} <= kinds:
         raise SystemExit(f"Tool calls were not recorded in the audit trail: {events}")
     print("✓ chat and test tool calls recorded in the audit trail")
+
+    # ── Knowledge and taxonomy ───────────────────────────────────────────
+    created_knowledge = admin(
+        "POST",
+        f"/v1/admin/projects/{project_id}/knowledge",
+        {
+            "title": "Shipping policy",
+            "content": "Orders ship in two business days and delivery is free above 50 EUR.",
+        },
+    )
+    knowledge_id = created_knowledge["knowledge"]["id"]
+    knowledge_list = admin("GET", f"/v1/admin/projects/{project_id}/knowledge")
+    if not any(item.get("id") == knowledge_id for item in knowledge_list.get("data") or []):
+        raise SystemExit("Knowledge entry was not stored")
+    print("✓ project knowledge stored")
+
+    updated = admin(
+        "PATCH",
+        f"/v1/admin/projects/{project_id}",
+        {
+            "taxonomy": [
+                {
+                    "name": "checkout",
+                    "description": "Cart, payment, and order placement.",
+                    "keywords": ["cart", "payment"],
+                }
+            ],
+            "instructions": "Always answer in the language the visitor used.",
+        },
+    )
+    project_view = updated.get("project") or {}
+    if not project_view.get("taxonomy") or not project_view.get("instructions"):
+        raise SystemExit(f"Taxonomy and instructions were not stored: {updated}")
+    print("✓ project taxonomy and instructions stored")
+
+    # ── MCP registration, discovery, execution, and approvals ───────────
+    mcp_server = admin(
+        "POST",
+        f"/v1/admin/projects/{project_id}/mcp/servers",
+        {"name": "demo", "url": MCP_URL},
+    )
+    server_view = mcp_server.get("server") or {}
+    server_id = server_view.get("id")
+    mcp_tools = server_view.get("tools") or []
+    if not any(tool.get("name") == "search_orders" for tool in mcp_tools):
+        raise SystemExit(f"MCP tools were not discovered: {mcp_server}")
+    print(f"✓ MCP server registered and tools discovered: {len(mcp_tools)}")
+
+    mcp_turn = request(
+        "POST",
+        "/v1/chat",
+        {
+            "message": 'Please use search_orders to find order "A-1042".',
+            "conversation_id": conversation_id,
+            "context": {"url": "http://localhost:8080/demo/", "title": "Forma demo"},
+        },
+        headers=widget_headers,
+        origin=CONSOLE_ORIGIN,
+    )
+    mcp_reply = mcp_turn.get("reply", "")
+    if "A-1042" not in mcp_reply:
+        raise SystemExit(f"Assistant did not use the MCP tool: {mcp_turn}")
+    print("✓ assistant called the MCP tool in a chat turn")
+
+    write_tool = next((tool for tool in mcp_tools if tool.get("name") == "create_ticket"), None)
+    if write_tool:
+        admin(
+            "PATCH",
+            f"/v1/admin/projects/{project_id}/mcp/tools/{write_tool['id']}",
+            {"requires_approval": True},
+        )
+        approval_turn = request(
+            "POST",
+            "/v1/chat",
+            {
+                "message": 'Please use create_ticket for order "A-1042" with summary "Damaged box".',
+                "conversation_id": conversation_id,
+                "context": {"url": "http://localhost:8080/demo/", "title": "Forma demo"},
+            },
+            headers=widget_headers,
+            origin=CONSOLE_ORIGIN,
+        )
+        pending = admin("GET", f"/v1/admin/projects/{project_id}/approvals?limit=20")
+        pending_items = [
+            item
+            for item in pending.get("data") or []
+            if item.get("status") == "pending" and item.get("tool_name") == write_tool["qualified_name"]
+        ]
+        if not pending_items:
+            raise SystemExit(f"Approval was not requested: {approval_turn}")
+        approval_id = pending_items[0]["id"]
+        admin(
+            "POST",
+            f"/v1/admin/projects/{project_id}/approvals/{approval_id}/approve",
+        )
+        decided = admin("GET", f"/v1/admin/projects/{project_id}/approvals?limit=20")
+        approved = next(
+            (item for item in decided.get("data") or [] if item.get("id") == approval_id), None
+        )
+        if not approved or approved.get("status") != "approved":
+            raise SystemExit(f"Approval was not granted: {decided}")
+
+        # The same call now runs, and the approval is consumed exactly once.
+        approved_turn = request(
+            "POST",
+            "/v1/chat",
+            {
+                "message": 'Please use create_ticket for order "A-1042" with summary "Damaged box".',
+                "conversation_id": conversation_id,
+                "context": {"url": "http://localhost:8080/demo/", "title": "Forma demo"},
+            },
+            headers=widget_headers,
+            origin=CONSOLE_ORIGIN,
+        )
+        if '"id": "T-' not in approved_turn.get("reply", ""):
+            raise SystemExit(f"Approved tool call did not run: {approved_turn}")
+        consumed = admin("GET", f"/v1/admin/projects/{project_id}/approvals?limit=20")
+        if not any(
+            item.get("id") == approval_id and item.get("status") == "consumed"
+            for item in consumed.get("data") or []
+        ):
+            raise SystemExit(f"Approval was not consumed: {consumed}")
+        print("✓ write tool call paused for approval, approved, executed, and consumed")
+
+    # ── Chat rate limit ──────────────────────────────────────────────────
+    admin(
+        "PATCH",
+        f"/v1/admin/projects/{project_id}",
+        {"visitor_rate_limit_per_minute": 2, "chat_rate_limit_per_minute": 60},
+    )
+    rate_limited = False
+    for _ in range(6):
+        try:
+            request(
+                "POST",
+                "/v1/chat",
+                {
+                    "message": "hello",
+                    "conversation_id": conversation_id,
+                    "visitor_id": "smoke-rate-limit-visitor",
+                    "context": {"url": "http://localhost:8080/demo/", "title": "Forma demo"},
+                },
+                headers=widget_headers,
+                origin=CONSOLE_ORIGIN,
+            )
+        except RuntimeError as error:
+            if "429" in str(error) or "rate limit" in str(error).lower():
+                rate_limited = True
+                break
+    if not rate_limited:
+        raise SystemExit("Chat rate limit did not trigger")
+    print("✓ chat rate limit enforced per visitor")
 
     demo_url = f"{CONSOLE_ORIGIN}/demo/?{urlencode({'apiUrl': GATEWAY, 'apiKey': widget_key})}"
     print("\nSmoke test passed. Inspect it in the console:")

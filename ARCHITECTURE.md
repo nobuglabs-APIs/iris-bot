@@ -37,8 +37,9 @@ tool call; it never connects to platform MCP servers or receives their
 credentials.
 
 The **Iris-Bot Gateway** is the OSS tool host: it owns conversation state,
-project tool policy, HTTP tool execution, credentials for those tools, and
-audit. MCP registration, grants, and approvals are the next extension step. In
+project tool policy, HTTP tool execution, MCP server registration, tool grants
+and approvals, project knowledge and taxonomy, chat rate limits, credentials for
+those tools, and audit. In
 QuickBit Cloud, the private API authenticates users, resolves
 workspace/plan entitlements, and proxies to the same gateway with a scoped
 grant; it does not reimplement tool execution or conversation storage. The

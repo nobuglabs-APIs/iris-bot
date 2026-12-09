@@ -17,8 +17,9 @@ pub fn complete(model: &str, messages: &Value, tools: &Value) -> Value {
                 json!({"limit": 3}),
             );
         }
-        if let Some(name) = requested_custom_tool(&text, tools) {
-            return tool_call_response(model, "call_mock_custom", &name, json!({}));
+        if let Some((name, schema)) = requested_custom_tool(&text, tools) {
+            let arguments = mock_arguments(&text, &schema);
+            return tool_call_response(model, "call_mock_custom", &name, arguments);
         }
     }
 
@@ -63,8 +64,9 @@ fn wants_decisions(text: &str) -> bool {
 
 /// The offline provider calls a host tool when the user names it explicitly.
 /// This keeps the demo deterministic while still exercising the full
-/// model -> tool -> model loop through the Gateway.
-fn requested_custom_tool(text: &str, tools: &Value) -> Option<String> {
+/// model -> tool -> model loop through the Gateway. MCP tools are exposed
+/// under a namespaced identifier, so the bare tool name is matched too.
+fn requested_custom_tool(text: &str, tools: &Value) -> Option<(String, Value)> {
     let lower = text.to_lowercase();
     tools.as_array()?.iter().find_map(|tool| {
         let name = tool.pointer("/function/name")?.as_str()?;
@@ -78,9 +80,116 @@ fn requested_custom_tool(text: &str, tools: &Value) -> Option<String> {
         {
             return None;
         }
-        let name_lower = name.to_lowercase();
-        (name_lower.len() >= 3 && lower.contains(&name_lower)).then(|| name.to_owned())
+        let candidates = tool_name_candidates(name);
+        let matched = candidates
+            .iter()
+            .any(|candidate| candidate.len() >= 3 && lower.contains(candidate));
+        if !matched {
+            return None;
+        }
+        let schema = tool
+            .pointer("/function/parameters")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        Some((name.to_owned(), schema))
     })
+}
+
+/// Names a visitor is likely to type for a tool. MCP tools are namespaced as
+/// `mcp__<server>__<tool>_<hash>`, so the bare tool name is also accepted.
+fn tool_name_candidates(name: &str) -> Vec<String> {
+    let mut candidates = vec![name.to_lowercase()];
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        if let Some((_, tail)) = rest.split_once("__") {
+            let bare = tail.rsplit_once('_').map(|(head, _)| head).unwrap_or(tail);
+            if !bare.is_empty() {
+                candidates.push(bare.to_lowercase());
+            }
+        }
+    }
+    candidates
+}
+
+/// Builds deterministic arguments from the user message so that tools with
+/// required parameters still run in the offline demo.
+fn mock_arguments(text: &str, schema: &Value) -> Value {
+    let mut arguments = serde_json::Map::new();
+    let Some(properties) = schema.pointer("/properties").and_then(Value::as_object) else {
+        return Value::Object(arguments);
+    };
+    let required = schema
+        .pointer("/required")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut quoted = quoted_values(text);
+    for name in required.iter().filter_map(Value::as_str) {
+        let Some(property) = properties.get(name) else {
+            continue;
+        };
+        let kind = property
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("string");
+        let value = match kind {
+            "integer" | "number" => first_number(text)
+                .map(|value| json!(value))
+                .unwrap_or(json!(1)),
+            "boolean" => json!(true),
+            "array" => json!([]),
+            "object" => json!({}),
+            _ => {
+                let value = quoted
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| text.trim().to_owned());
+                if !quoted.is_empty() {
+                    quoted.remove(0);
+                }
+                json!(value)
+            }
+        };
+        arguments.insert(name.to_owned(), value);
+    }
+    Value::Object(arguments)
+}
+
+fn quoted_values(text: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(['"', '\'']) {
+        let quote = rest.as_bytes()[start] as char;
+        let tail = &rest[start + 1..];
+        if let Some(end) = tail.find(quote) {
+            let value = tail[..end].trim();
+            if !value.is_empty() {
+                values.push(value.to_owned());
+            }
+            rest = &tail[end + 1..];
+        } else {
+            rest = tail;
+        }
+    }
+    values
+}
+
+fn first_number(text: &str) -> Option<f64> {
+    let mut current = String::new();
+    for character in text.chars() {
+        if character.is_ascii_digit()
+            || character == '.'
+            || (character == '-' && current.is_empty())
+        {
+            current.push(character);
+        } else if !current.is_empty() {
+            if let Ok(value) = current.parse::<f64>() {
+                return Some(value);
+            }
+            current.clear();
+        }
+    }
+    current.parse::<f64>().ok()
 }
 
 fn summarize_tool_result(payload: &Value, language: &str) -> String {
@@ -268,6 +377,60 @@ mod tests {
                 .pointer("/choices/0/message/tool_calls/0/function/name")
                 .and_then(Value::as_str),
             Some("lookup_order")
+        );
+    }
+
+    #[test]
+    fn calls_a_namespaced_mcp_tool_by_bare_name() {
+        let tools = json!([
+            {"type": "function", "function": {"name": "get_decisions"}},
+            {"type": "function", "function": {"name": "mcp__demo__search_orders_1a2b3c4d"}}
+        ]);
+        let messages = json!([{"role": "user", "content": "Please use search_orders now"}]);
+        let response = complete("mock-iris", &messages, &tools);
+        assert_eq!(
+            response
+                .pointer("/choices/0/message/tool_calls/0/function/name")
+                .and_then(Value::as_str),
+            Some("mcp__demo__search_orders_1a2b3c4d")
+        );
+    }
+
+    #[test]
+    fn builds_arguments_for_required_parameters() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"]
+        });
+        let arguments = mock_arguments("find order \"A-1042\" please", &schema);
+        assert_eq!(
+            arguments.get("query").and_then(Value::as_str),
+            Some("A-1042")
+        );
+    }
+
+    #[test]
+    fn assigns_distinct_quoted_values_to_parameters() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "order_id": {"type": "string"},
+                "summary": {"type": "string"}
+            },
+            "required": ["order_id", "summary"]
+        });
+        let arguments = mock_arguments(
+            "create ticket for \"A-1042\" with summary \"Damaged box\"",
+            &schema,
+        );
+        assert_eq!(
+            arguments.get("order_id").and_then(Value::as_str),
+            Some("A-1042")
+        );
+        assert_eq!(
+            arguments.get("summary").and_then(Value::as_str),
+            Some("Damaged box")
         );
     }
 

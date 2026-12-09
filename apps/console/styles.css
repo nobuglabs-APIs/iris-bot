@@ -209,8 +209,9 @@ button.item:hover { border-color: #3a3a58; }
 .form input:focus, .form select:focus, .form textarea:focus { outline: 2px solid rgba(138, 108, 255, 0.4); border-color: var(--accent); }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .form .check { flex-direction: row; align-items: center; gap: 8px; }
-.form .check input { width: auto; }
+.form .check input { width: auto; accent-color: var(--accent); }
 .tool-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.item-body { overflow-wrap: anywhere; }
 .form-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .message { min-height: 18px; font-size: 13px; color: var(--muted); margin: 0; }
 .message.ok { color: var(--green); }

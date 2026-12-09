@@ -2,8 +2,10 @@
 
 Status: architecture with an implemented standalone vertical slice. The Engine
 plane and the assistant plane (Gateway, Runtime, LLM Gateway, console) run
-together via `docker compose up`. Extensibility work (general MCP registry,
-approval flows, knowledge ingestion) and managed parity remain roadmap items.
+together via `docker compose up`. The extensibility layer is implemented in the
+OSS core: per-project HTTP tools, project knowledge and taxonomy, MCP servers
+with tool grants and approvals, chat rate limits, and a durable audit trail.
+Managed parity and the shared product taxonomy remain roadmap items.
 This document is the source of truth for ownership and boundaries.
 
 ## What Iris-Bot is
@@ -126,15 +128,18 @@ Owns the assistant plane:
 - system prompt assembly and supplied context;
 - a read-only Engine tool catalog plus per-project HTTP tools declared with a
   JSON schema;
+- per-project knowledge documents and taxonomy injected into the prompt;
+- MCP servers registered per project, with tool grants and operator approvals;
 - SSE streaming to the widget;
 - per-turn token usage and latency records;
 - a durable tool-call audit trail;
+- chat rate limits per project and per visitor;
 - token issuance for runtime turns and Engine tool calls.
 
-The current Gateway does not yet provide MCP registration, write-tool grants or
-approvals, knowledge ingestion, per-project taxonomy templates, or chat rate
-limits. Those are roadmap work; Engine signal ingestion has its own per-project
-rate limit.
+Extensibility gaps that remain: a shared, cross-host product taxonomy
+template library, MCP transports other than Streamable HTTP (stdio and SSE
+legacy), and multi-tenant approval delegation. Engine signal ingestion keeps
+its own per-project rate limit.
 
 The gateway is the only component that talks to both the runtime and the
 Engine on behalf of a conversation. It never stores LLM provider keys; those
@@ -248,15 +253,18 @@ identical to self-hosted.
 
 Hosts adapt Iris-Bot without forking the core:
 
-- **Persona and knowledge** — configuration and versioned documents.
+- **Persona and knowledge** — configuration plus per-project knowledge
+  documents matched against the visitor message and injected into the prompt.
 - **Tools** — declared JSON-schema tools, implemented by the host over HTTP or
-  MCP; execution stays in the gateway. HTTP tools and their audit trail are
-  implemented; MCP is next.
-- **MCP servers** — registered per project with explicit capability grants;
-  read-only by default, writes require approval policy.
-- **Signal taxonomy** — per-project categories, intents, event names, severity
-  rules, and recommendation templates. The deterministic engine core remains
-  generic; verticals supply data, not code.
+  MCP; execution stays in the gateway. HTTP tools, MCP tools, their grants, and
+  their audit trail are implemented.
+- **MCP servers** — registered per project with encrypted credentials; each
+  discovered tool can be disabled or marked as requiring operator approval.
+  Approved calls run once and are then consumed.
+- **Taxonomy** — per-project assistant categories (name, description,
+  keywords) used to classify issues and keep the host's vocabulary; the
+  deterministic Engine core keeps its own stable coarse categories. Shared
+  taxonomy templates for verticals remain future work.
 - **Outcomes** — hosts report whether a recommendation was adopted or a case
   was resolved. Outcomes are stored by the control plane or console and
   referenced by stable Engine case/recommendation IDs; they feed evaluation,
@@ -306,10 +314,11 @@ depend on them.
 3. **Console vertical (done)** — project setup, widget snippet, provider
    config, signals/cases/decisions/conversations, demo storefront, and the
    "what to build next" flow.
-4. **Hardening and extensibility (in progress)** — done: general HTTP tool
-   registry and durable tool-call audit events. Next: Gateway chat rate limits,
-   MCP gateway with grants and approvals, knowledge ingestion, per-project
-   taxonomy and templates.
+4. **Hardening and extensibility (done in the OSS core)** — general HTTP tool
+   registry, durable tool-call audit events, per-project knowledge and taxonomy,
+   MCP servers with tool grants and operator approvals, and Gateway chat rate
+   limits per project and per visitor. Next: shared taxonomy template library,
+   additional MCP transports, and approval delegation for managed hosts.
 5. **Managed parity** — QuickBit Cloud control-plane adapter, managed LLM plan
    with fair use and metering, white-label console, migration tooling.
 

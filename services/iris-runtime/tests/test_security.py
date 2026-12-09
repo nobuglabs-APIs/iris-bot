@@ -16,9 +16,24 @@ class SecurityTests(unittest.TestCase):
 
     def test_rejects_tampering(self):
         token = sign_turn("project-a", "conversation-b", 60)
-        tampered = token[:-1] + ("A" if token[-1] != "A" else "B")
+
+        # Tamper with the payload. The signature is computed over the encoded
+        # payload, so any change must invalidate it.
+        payload, _, signature = token.partition(".")
+        index = len(payload) // 2
+        replacement = "B" if payload[index] == "A" else "A"
+        tampered_payload = payload[:index] + replacement + payload[index + 1 :]
         with self.assertRaises(TokenError):
-            verify_turn(tampered)
+            verify_turn(f"{tampered_payload}.{signature}")
+
+        # Tamper with the signature. The last base64 character only carries two
+        # significant bits, so flipping it can decode to the same bytes; use a
+        # character in the middle of the signature instead.
+        index = len(signature) // 2
+        replacement = "B" if signature[index] == "A" else "A"
+        tampered_signature = signature[:index] + replacement + signature[index + 1 :]
+        with self.assertRaises(TokenError):
+            verify_turn(f"{payload}.{tampered_signature}")
 
     def test_rejects_expired(self):
         token = sign_turn("project-a", "conversation-b", 1)

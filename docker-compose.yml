@@ -156,6 +156,25 @@ services:
       gateway:
         condition: service_healthy
     networks: [iris]
+
+  # Demo MCP server used to exercise tool discovery, execution, and approvals.
+  mcp-demo:
+    build:
+      context: .
+      dockerfile: docker/mcp-demo.Dockerfile
+    restart: unless-stopped
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8091"
+    ports:
+      - "${MCP_DEMO_PORT:-8091}:8091"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    networks: [iris]
 volumes:
   iris-postgres:
 

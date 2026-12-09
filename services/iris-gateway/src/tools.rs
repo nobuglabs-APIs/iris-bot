@@ -1,7 +1,7 @@
 use crate::{
     config::Config,
     error::GatewayError,
-    models::{ProjectRow, ToolRow, ToolView},
+    models::{McpToolRow, ProjectRow, ToolRow, ToolView},
 };
 use iris_bot_internal::decrypt_secret;
 use serde_json::{json, Map, Value};
@@ -20,14 +20,25 @@ pub const MIN_TOOL_TIMEOUT_MS: i32 = 1_000;
 
 /// The built-in Engine tools are read-only. Hosts can add their own HTTP tools
 /// per project; those are declared with a JSON schema and executed only by the
-/// Gateway, never by the browser or the runtime.
-pub fn catalog(custom_tools: &[ToolRow]) -> Value {
+/// Gateway, never by the browser or the runtime. MCP tools discovered from
+/// registered servers are namespaced and exposed next to them.
+pub fn catalog(custom_tools: &[ToolRow], mcp_tools: &[McpToolRow]) -> Value {
     let mut tools = engine_catalog();
     for tool in custom_tools.iter().filter(|tool| tool.enabled) {
         tools.push(json!({
             "type": "function",
             "function": {
                 "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            }
+        }));
+    }
+    for tool in mcp_tools.iter().filter(|tool| tool.enabled) {
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": tool.qualified_name,
                 "description": tool.description,
                 "parameters": tool.parameters,
             }
@@ -138,6 +149,9 @@ pub fn validate_tool_name(name: &str) -> Result<(), String> {
         return Err(format!(
             "'{name}' is reserved by the built-in Engine tool catalog"
         ));
+    }
+    if name.starts_with("mcp__") {
+        return Err("the mcp__ prefix is reserved for MCP tools".to_owned());
     }
     Ok(())
 }
@@ -537,7 +551,7 @@ fn stored_headers(app: &Config, tool: &ToolRow) -> Result<Map<String, Value>, St
     }
 }
 
-async fn ensure_public_destination(url: &Url) -> Result<Option<SocketAddr>, String> {
+pub(crate) async fn ensure_public_destination(url: &Url) -> Result<Option<SocketAddr>, String> {
     let port = url.port_or_known_default().unwrap_or(80);
     match url.host() {
         Some(Host::Ipv4(address)) => {
@@ -694,7 +708,7 @@ mod tests {
     fn catalog_merges_enabled_custom_tools() {
         let mut disabled = tool("disabled_tool");
         disabled.enabled = false;
-        let catalog = catalog(&[tool("weather"), disabled]);
+        let catalog = catalog(&[tool("weather"), disabled], &[]);
         let tools = catalog.as_array().expect("catalog array");
         assert_eq!(tools.len(), 5);
         assert_eq!(
@@ -704,8 +718,33 @@ mod tests {
     }
 
     #[test]
+    fn catalog_merges_enabled_mcp_tools() {
+        let mcp_tool = McpToolRow {
+            id: uuid::Uuid::new_v4(),
+            project_id: uuid::Uuid::new_v4(),
+            server_id: uuid::Uuid::new_v4(),
+            name: "lookup".to_owned(),
+            qualified_name: "mcp__shipping__lookup_ab12cd34".to_owned(),
+            description: "Look up a shipment".to_owned(),
+            parameters: json!({"type": "object", "properties": {}}),
+            enabled: true,
+            requires_approval: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let catalog = catalog(&[], &[mcp_tool]);
+        let tools = catalog.as_array().expect("catalog array");
+        assert_eq!(tools.len(), 5);
+        assert_eq!(
+            tools[4].pointer("/function/name").and_then(Value::as_str),
+            Some("mcp__shipping__lookup_ab12cd34")
+        );
+    }
+
+    #[test]
     fn names_cannot_shadow_builtins() {
         assert!(validate_tool_name("get_decisions").is_err());
+        assert!(validate_tool_name("mcp__shipping__lookup").is_err());
         assert!(validate_tool_name("my_tool").is_ok());
         assert!(validate_tool_name("bad name").is_err());
         assert!(validate_tool_name("").is_err());

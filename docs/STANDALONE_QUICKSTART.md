@@ -5,17 +5,19 @@ This guide brings up the complete Iris-Bot vertical slice locally:
 ```
 browser ── widget ──> Gateway :8088 ──> Runtime (internal :8083) ──> LLM Gateway (internal :8082)
                           │                                     │
-                          │ Engine + host tools                 │ BYO / local model
+                          │ Engine + host tools + MCP            │ BYO / local model
                           ▼                                     ▼
                       Engine :8081  <── signals ───────────  provider
-                          │
+                          │                    │
+                          │                    └──► MCP server (host-owned)
                           ▼
                      PostgreSQL
 ```
 
 The console is served at <http://localhost:8080> and the demo storefront at
 <http://localhost:8080/demo/>. The Gateway also serves `/widget.js` and
-`/iris.js`, so the widget needs no CDN.
+`/iris.js`, so the widget needs no CDN. A demo MCP server is exposed at
+<http://localhost:8091/mcp>.
 
 ## 1. Start the stack
 
@@ -26,8 +28,9 @@ docker compose up --build
 ```
 
 The first build compiles the Rust services and can take a few minutes. Compose
-waits for Postgres, then starts the Engine, LLM Gateway, Runtime, Gateway, and
-console. The Engine applies its migrations on startup; each Gateway service uses
+waits for Postgres, then starts the Engine, LLM Gateway, Runtime, Gateway,
+console, and the demo MCP server. The Engine applies its migrations on startup;
+each Gateway service uses
 its own database (`iris_engine`, `iris_llm`, `iris_gateway`) inside the same
 Postgres container.
 
@@ -82,7 +85,9 @@ python3 scripts/smoke.py
 The script creates a project, configures the mock provider, sends a friction
 signal, asks what to build next, and asserts that at least one ranked decision
 exists. It also registers a custom HTTP tool, executes it, and checks the audit
-trail. It prints the console and demo URLs for inspection.
+trail; stores knowledge and a taxonomy; discovers and calls an MCP tool; pauses
+a write tool for approval and approves it; and verifies that the chat rate
+limit triggers. It prints the console and demo URLs for inspection.
 
 ## 5. Configure a real model
 
@@ -151,6 +156,61 @@ can reach the console container; set it to `false` in production unless tools
 intentionally live on private hosts. Redirects are not followed, and loopback,
 private, and link-local destinations are blocked when the flag is off.
 
+## 8. Add project knowledge and taxonomy
+
+The **Knowledge** tab stores documents per project. The Gateway matches them
+against the visitor message and injects the matching ones into the system prompt
+as trusted reference material. Title matches weigh more than body matches, and
+the injected text is bounded by a prompt budget. When nothing matches, only the
+most recent document is used as general context, so a large knowledge base
+cannot flood the prompt.
+
+The same tab holds the project taxonomy: the categories your product speaks in.
+Each entry has a `name`, an optional `description`, and optional `keywords`.
+
+```json
+[
+  { "name": "checkout", "description": "Cart, payment, and order placement.", "keywords": ["cart", "payment"] },
+  { "name": "delivery", "description": "Shipping, carriers, and delivery times.", "keywords": ["shipping"] }
+]
+```
+
+Host-wide rules that must always apply go in **Settings → Host instructions**;
+they are appended to the system prompt as trusted project-owner instructions.
+
+## 9. Connect an MCP server
+
+The **MCP** tab registers Model Context Protocol servers over Streamable HTTP.
+The Gateway initializes the session, discovers the tools, and exposes them under
+a namespaced identifier such as `mcp__demo__search_orders_1a2b3c4d`.
+
+The demo stack ships an MCP server with two tools:
+
+- **Name**: `demo`
+- **URL**: `http://mcp-demo:8091/mcp`
+
+Saving the server runs discovery automatically; **Refresh tools** repeats it.
+Under **Tool grants** you can disable a tool or mark it as **Require approval**.
+A tool that requires approval is not executed on the first call: the Gateway
+records the request in the **Approval queue** and answers the assistant with
+`approval_required`. Approve it in the console and the next call runs the tool
+once; the approval is then consumed.
+
+With the offline mock provider, name the tool explicitly in chat (for example
+`Use search_orders to find order "A-1042".`) so the deterministic demo calls
+it.
+
+## 10. Limit chat traffic
+
+**Settings** exposes two limits per project:
+
+- **Chat rate limit** — turns per minute for the whole project.
+- **Visitor rate limit** — turns per minute for a single visitor id.
+
+Both are enforced by the Gateway with shared PostgreSQL counters, so multiple
+Gateway instances see the same budget. An over-limit request gets `429` and a
+`Retry-After` header.
+
 ## Contracts
 
 ### Public widget API
@@ -185,6 +245,15 @@ All admin routes use `x-gateway-admin-token` (or a Bearer admin token).
 | `GET/POST /v1/admin/projects/{id}/tools` | List or register custom HTTP tools. |
 | `PATCH/DELETE /v1/admin/projects/{id}/tools/{tool_id}` | Update or delete a tool. |
 | `POST /v1/admin/projects/{id}/tools/{tool_id}/test` | Execute a tool with test arguments. |
+| `GET/POST /v1/admin/projects/{id}/knowledge` | List or add knowledge documents. |
+| `PATCH/DELETE /v1/admin/projects/{id}/knowledge/{knowledge_id}` | Update or delete a document. |
+| `GET/POST /v1/admin/projects/{id}/mcp/servers` | List or register MCP servers. |
+| `PATCH/DELETE /v1/admin/projects/{id}/mcp/servers/{server_id}` | Update or remove a server. |
+| `POST /v1/admin/projects/{id}/mcp/servers/{server_id}/refresh` | Re-run tool discovery. |
+| `PATCH /v1/admin/projects/{id}/mcp/tools/{tool_id}` | Enable a tool or require approval. |
+| `GET /v1/admin/projects/{id}/approvals` | Approval requests for the project. |
+| `POST /v1/admin/projects/{id}/approvals/{approval_id}/approve` | Approve a tool call. |
+| `POST /v1/admin/projects/{id}/approvals/{approval_id}/deny` | Deny a tool call. |
 | `GET /v1/admin/projects/{id}/audit` | Recent tool-call and test audit events. |
 | `GET/PUT /v1/admin/projects/{id}/llm` | Read or configure the provider. |
 | `POST /v1/admin/projects/{id}/llm/test` | Test the configured provider. |

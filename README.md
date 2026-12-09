@@ -56,8 +56,9 @@ walkthrough, provider configuration, and troubleshooting.
   AES-256-GCM secret encryption for the Gateway and LLM Gateway.
 - `services/iris-gateway/`: Rust conversation gateway. It owns conversations,
   SSE chat, origin policy, the read-only Engine tool catalogue, per-project HTTP
-  tools, tool-call audit, signal submission, and the admin API used by the
-  console.
+  tools, project knowledge and taxonomy, MCP servers with tool grants and
+  approvals, chat rate limits, tool-call audit, signal submission, and the admin
+  API used by the console.
 - `services/iris-runtime/`: stateless Python turn runtime. It verifies a
   short-lived token, calls the LLM Gateway, and holds no provider or database
   credentials.
@@ -65,14 +66,17 @@ walkthrough, provider configuration, and troubleshooting.
   local providers, encrypted key storage, token metering, and optional daily
   quotas.
 - `apps/console/`: self-hosted console for projects, provider setup, snippets,
-  custom tools, signals, conversations, audit, and ranked decisions. It also
-  serves the demo storefront at `/demo/`.
+  custom tools, knowledge and taxonomy, MCP servers and approvals, signals,
+  conversations, audit, and ranked decisions. It also serves the demo storefront
+  at `/demo/`.
+- `apps/mcp-demo/`: tiny Model Context Protocol server used by the demo stack
+  to exercise MCP discovery, execution, and approvals.
 - `static/`: readable widget and Iris mascot sources served by the Gateway and
   the Engine API.
 - `packages/widget/`: universal browser loader and React/NPM package
   (`@iris-bot/widget`).
 - `docker-compose.yml` and `docker/`: the complete standalone topology
-  (Postgres, Engine, Gateway, Runtime, LLM Gateway, console).
+  (Postgres, Engine, Gateway, Runtime, LLM Gateway, console, demo MCP server).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the ownership boundary, Engine API
 contract, and migration sequence.
@@ -275,6 +279,53 @@ curl -X POST http://localhost:8088/v1/admin/projects/$PROJECT_ID/tools \
 
 The assistant sees enabled tools next to the built-in Engine tools. Built-in
 names are reserved.
+
+## Add project knowledge and taxonomy
+
+Hosts also own the vocabulary and the facts of their product. The console's
+**Knowledge** tab stores documents per project; the Gateway matches them
+against the visitor message and injects the matching ones into the system
+prompt as trusted reference material, bounded by a prompt budget. The same tab
+holds the project taxonomy: the categories the assistant uses when classifying
+issues.
+
+```sh
+curl -X POST http://localhost:8088/v1/admin/projects/$PROJECT_ID/knowledge \
+  -H "x-gateway-admin-token: $GATEWAY_ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"title":"Shipping policy","content":"Orders ship in two business days."}'
+
+curl -X PATCH http://localhost:8088/v1/admin/projects/$PROJECT_ID \
+  -H "x-gateway-admin-token: $GATEWAY_ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"taxonomy":[{"name":"checkout","description":"Cart and payment.","keywords":["cart"]}]}'
+```
+
+## Connect an MCP server
+
+The console's **MCP** tab registers Model Context Protocol servers over
+Streamable HTTP. The Gateway initializes the session, discovers the tools, and
+exposes them under a namespaced identifier (`mcp__<server>__<tool>`).
+
+- Headers are encrypted with `GATEWAY_ENCRYPTION_KEY` and never returned.
+- Each discovered tool can be disabled or marked as **requires approval**.
+- A tool that requires approval is parked in the approval queue; an operator
+  approves or denies it in the console. An approved call runs once and is then
+  consumed.
+- The demo stack ships a small MCP server at `http://mcp-demo:8091/mcp`.
+
+## Limit chat traffic
+
+Each project has a chat rate limit and a per-visitor rate limit, both enforced
+by the Gateway with shared PostgreSQL counters. Exceeding a limit returns
+`429` with a `Retry-After` header.
+
+```sh
+curl -X PATCH http://localhost:8088/v1/admin/projects/$PROJECT_ID \
+  -H "x-gateway-admin-token: $GATEWAY_ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"chat_rate_limit_per_minute":60,"visitor_rate_limit_per_minute":20}'
+```
 
 ## Compatibility during the Iris-Bot rename
 

@@ -14,7 +14,11 @@ pub struct ProjectRow {
     pub engine_service_key_enc: String,
     pub assistant_name: String,
     pub system_prompt: String,
+    pub instructions: String,
+    pub taxonomy: Value,
     pub greeting: String,
+    pub chat_rate_limit_per_minute: i32,
+    pub visitor_rate_limit_per_minute: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -28,7 +32,11 @@ pub struct ProjectView {
     pub widget_key: String,
     pub assistant_name: String,
     pub system_prompt: String,
+    pub instructions: String,
+    pub taxonomy: Value,
     pub greeting: String,
+    pub chat_rate_limit_per_minute: i32,
+    pub visitor_rate_limit_per_minute: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -43,7 +51,11 @@ impl ProjectRow {
             widget_key: self.widget_key.clone(),
             assistant_name: self.assistant_name.clone(),
             system_prompt: self.system_prompt.clone(),
+            instructions: self.instructions.clone(),
+            taxonomy: self.taxonomy.clone(),
             greeting: self.greeting.clone(),
+            chat_rate_limit_per_minute: self.chat_rate_limit_per_minute,
+            visitor_rate_limit_per_minute: self.visitor_rate_limit_per_minute,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -60,7 +72,15 @@ pub struct CreateProject {
     #[serde(default)]
     pub system_prompt: Option<String>,
     #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub taxonomy: Option<Value>,
+    #[serde(default)]
     pub greeting: Option<String>,
+    #[serde(default)]
+    pub chat_rate_limit_per_minute: Option<i32>,
+    #[serde(default)]
+    pub visitor_rate_limit_per_minute: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,7 +94,15 @@ pub struct UpdateProject {
     #[serde(default)]
     pub system_prompt: Option<String>,
     #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default)]
+    pub taxonomy: Option<Value>,
+    #[serde(default)]
     pub greeting: Option<String>,
+    #[serde(default)]
+    pub chat_rate_limit_per_minute: Option<i32>,
+    #[serde(default)]
+    pub visitor_rate_limit_per_minute: Option<i32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -211,6 +239,123 @@ pub struct AuditRow {
     pub latency_ms: Option<i64>,
     pub detail: Value,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct KnowledgeRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub title: String,
+    pub content: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateKnowledge {
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateKnowledge {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct McpServerRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub headers_enc: String,
+    pub enabled: bool,
+    pub session_id: String,
+    pub protocol_version: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpServerView {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub url: String,
+    pub header_names: Vec<String>,
+    pub has_headers: bool,
+    pub enabled: bool,
+    pub protocol_version: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct McpToolRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub server_id: Uuid,
+    pub name: String,
+    pub qualified_name: String,
+    pub description: String,
+    pub parameters: Value,
+    pub enabled: bool,
+    pub requires_approval: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateMcpServer {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Option<Value>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateMcpServer {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: Option<Value>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateMcpTool {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub requires_approval: Option<bool>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct ApprovalRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub conversation_id: Uuid,
+    pub tool_name: String,
+    pub arguments: Value,
+    pub arguments_hash: String,
+    pub status: String,
+    pub detail: Value,
+    pub requested_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub consumed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
