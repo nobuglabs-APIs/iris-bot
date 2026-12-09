@@ -30,6 +30,8 @@
     cases: [],
     signals: [],
     conversations: [],
+    tools: [],
+    audit: [],
     tab: "overview",
   };
 
@@ -154,6 +156,7 @@
   }
 
   async function selectProject(projectId) {
+    const changed = !state.project || state.project.id !== projectId;
     state.project = state.projects.find((project) => project.id === projectId) || null;
     if (!state.project) return;
     renderProjectList();
@@ -168,6 +171,8 @@
       api(`/v1/admin/projects/${projectId}/cases`),
       api(`/v1/admin/projects/${projectId}/signals`),
       api(`/v1/admin/projects/${projectId}/conversations`),
+      api(`/v1/admin/projects/${projectId}/tools`),
+      api(`/v1/admin/projects/${projectId}/audit?limit=20`),
     ]);
 
     const value = (index, fallback) =>
@@ -182,6 +187,10 @@
     state.cases = value(4, { data: [] }).data || [];
     state.signals = value(5, { data: [] }).data || [];
     state.conversations = value(6, { data: [] }).data || [];
+    state.tools = value(7, { data: [] }).data || [];
+    state.audit = value(8, { data: [] }).data || [];
+
+    if (changed) resetToolForm();
 
     if (!state.projects.some((project) => project.id === state.project.id)) {
       state.projects.unshift(state.project);
@@ -214,6 +223,7 @@
     renderLlm();
     renderSignals();
     renderWidget();
+    renderTools();
     renderSettings();
   }
 
@@ -531,6 +541,201 @@
     }
   }
 
+  // ── Tools & audit ─────────────────────────────────────────────────────────
+
+  function renderTools() {
+    const container = $("#tools");
+    container.innerHTML = "";
+    if (!state.tools.length) {
+      container.innerHTML = `<div class="empty">No custom tools yet. Add one on the right to extend the assistant.</div>`;
+    } else {
+      for (const tool of state.tools) {
+        const card = document.createElement("div");
+        card.className = "item";
+        const headers = tool.has_headers
+          ? `headers: ${(tool.header_names || []).join(", ") || "stored"}`
+          : "no stored headers";
+        card.innerHTML = `
+          <div class="item-head">
+            <span class="item-title">${escapeHtml(tool.name)}</span>
+            <span class="badge ${tool.enabled ? "badge-ok" : ""}">${tool.enabled ? "enabled" : "disabled"}</span>
+          </div>
+          <div class="item-body">${escapeHtml(tool.description)}</div>
+          <div class="item-meta">${escapeHtml(tool.method)} ${escapeHtml(tool.url)} · ${formatNumber(tool.timeout_ms)} ms · ${escapeHtml(headers)}</div>
+          <div class="tool-actions"></div>`;
+        const actions = card.querySelector(".tool-actions");
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "btn btn-small";
+        edit.textContent = "Edit";
+        edit.addEventListener("click", () => editTool(tool));
+        const test = document.createElement("button");
+        test.type = "button";
+        test.className = "btn btn-small";
+        test.textContent = "Test";
+        test.addEventListener("click", () => testTool(tool));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "btn btn-small btn-ghost";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", () => deleteTool(tool));
+        actions.append(edit, test, remove);
+        container.appendChild(card);
+      }
+    }
+    renderAudit();
+  }
+
+  function renderAudit() {
+    const container = $("#audit");
+    container.innerHTML = "";
+    if (!state.audit.length) {
+      container.innerHTML = `<div class="empty">No audit events yet. Tool calls and tests appear here.</div>`;
+      return;
+    }
+    for (const event of state.audit) {
+      const card = document.createElement("div");
+      card.className = "item";
+      card.innerHTML = `
+        <div class="item-head">
+          <span class="item-title">${escapeHtml(event.tool_name || event.kind)}</span>
+          <span class="badge ${event.ok ? "badge-ok" : "badge-high"}">${event.ok ? "ok" : "failed"}</span>
+        </div>
+        <div class="item-meta">${escapeHtml(event.kind)} · ${formatNumber(event.latency_ms)} ms · ${formatDate(event.created_at)}</div>`;
+      container.appendChild(card);
+    }
+  }
+
+  function resetToolForm() {
+    $("#tool-id").value = "";
+    $("#tool-form-title").textContent = "New tool";
+    $("#tool-name").value = "";
+    $("#tool-description").value = "";
+    $("#tool-method").value = "GET";
+    $("#tool-timeout").value = "10000";
+    $("#tool-url").value = "";
+    $("#tool-parameters").value = `{
+  "type": "object",
+  "properties": {},
+  "required": []
+}`;
+    $("#tool-headers").value = "";
+    $("#tool-headers").placeholder = '{"Authorization": "Bearer ..."}';
+    $("#tool-enabled").checked = true;
+    $("#tool-test-result").hidden = true;
+    $("#tool-test-result").textContent = "";
+    setMessage($("#tool-form-message"), "");
+  }
+
+  function editTool(tool) {
+    $("#tool-id").value = tool.id;
+    $("#tool-form-title").textContent = `Edit ${tool.name}`;
+    $("#tool-name").value = tool.name || "";
+    $("#tool-description").value = tool.description || "";
+    $("#tool-method").value = tool.method || "GET";
+    $("#tool-timeout").value = String(tool.timeout_ms || 10000);
+    $("#tool-url").value = tool.url || "";
+    $("#tool-parameters").value = JSON.stringify(tool.parameters || {}, null, 2);
+    $("#tool-headers").value = "";
+    $("#tool-headers").placeholder = tool.has_headers
+      ? `Stored: ${(tool.header_names || []).join(", ") || "headers"}. Leave blank to keep, send {} to clear.`
+      : '{"Authorization": "Bearer ..."}';
+    $("#tool-enabled").checked = tool.enabled !== false;
+    $("#tool-test-result").hidden = true;
+    setMessage($("#tool-form-message"), "");
+    $("#tool-name").focus();
+  }
+
+  async function saveTool(event) {
+    event.preventDefault();
+    const projectId = state.project?.id;
+    if (!projectId) {
+      setMessage($("#tool-form-message"), "Connect to the Gateway and select a project first.", "error");
+      return;
+    }
+    let parameters;
+    try {
+      parameters = JSON.parse($("#tool-parameters").value || "{}");
+    } catch {
+      setMessage($("#tool-form-message"), "Parameters must be valid JSON.", "error");
+      return;
+    }
+    const body = {
+      name: $("#tool-name").value.trim(),
+      description: $("#tool-description").value.trim(),
+      method: $("#tool-method").value,
+      url: $("#tool-url").value.trim(),
+      timeout_ms: Number($("#tool-timeout").value || 10000),
+      enabled: $("#tool-enabled").checked,
+      parameters,
+    };
+    const headers = $("#tool-headers").value.trim();
+    if (headers) {
+      try {
+        body.headers = JSON.parse(headers);
+      } catch {
+        setMessage($("#tool-form-message"), "Headers must be valid JSON.", "error");
+        return;
+      }
+    }
+    const toolId = $("#tool-id").value;
+    try {
+      setMessage($("#tool-form-message"), "Saving…");
+      await api(`/v1/admin/projects/${projectId}/tools${toolId ? `/${toolId}` : ""}`, {
+        method: toolId ? "PATCH" : "POST",
+        body,
+      });
+      resetToolForm();
+      await selectProject(projectId);
+      setMessage($("#tool-form-message"), "Tool saved.", "ok");
+    } catch (error) {
+      setMessage($("#tool-form-message"), error.message, "error");
+    }
+  }
+
+  async function testTool(tool) {
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    const result = $("#tool-test-result");
+    result.hidden = false;
+    result.textContent = "Running…";
+    result.scrollIntoView({ block: "nearest" });
+    try {
+      const data = await api(`/v1/admin/projects/${projectId}/tools/${tool.id}/test`, {
+        method: "POST",
+        body: { arguments: {} },
+      });
+      result.textContent = JSON.stringify(data, null, 2);
+    } catch (error) {
+      result.textContent = error.message;
+    }
+    await selectProject(projectId).catch(() => {});
+  }
+
+  async function testSavedTool() {
+    const toolId = $("#tool-id").value;
+    if (!toolId) {
+      setMessage($("#tool-form-message"), "Save the tool before testing it.", "error");
+      return;
+    }
+    const tool = state.tools.find((item) => item.id === toolId);
+    if (tool) await testTool(tool);
+  }
+
+  async function deleteTool(tool) {
+    if (!window.confirm(`Delete tool "${tool.name}"?`)) return;
+    const projectId = state.project?.id;
+    if (!projectId) return;
+    try {
+      await api(`/v1/admin/projects/${projectId}/tools/${tool.id}`, { method: "DELETE" });
+      toast("Tool deleted.");
+      resetToolForm();
+      await selectProject(projectId);
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
   // ── Dialogs & events ──────────────────────────────────────────────────────
 
   function openConnectionDialog(prefill = true) {
@@ -678,6 +883,9 @@
     $("#llm-clear-key").addEventListener("click", clearKey);
     $("#signal-form").addEventListener("submit", sendSignal);
     $("#settings-form").addEventListener("submit", saveSettings);
+    $("#tool-form").addEventListener("submit", saveTool);
+    $("#tool-reset").addEventListener("click", resetToolForm);
+    $("#tool-test").addEventListener("click", testSavedTool);
 
     $("#llm-provider").addEventListener("change", (event) => {
       const defaults = PROVIDERS[event.target.value];

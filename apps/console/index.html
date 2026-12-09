@@ -73,6 +73,7 @@
           <button class="tab" data-tab="assistant" type="button">Assistant</button>
           <button class="tab" data-tab="signals" type="button">Signals</button>
           <button class="tab" data-tab="widget" type="button">Widget</button>
+          <button class="tab" data-tab="tools" type="button">Tools</button>
           <button class="tab" data-tab="settings" type="button">Settings</button>
         </nav>
 
@@ -237,6 +238,79 @@
               test the full flow without editing files.
             </p>
             <a id="demo-link-2" class="btn btn-primary" target="_blank" rel="noreferrer">Open demo storefront</a>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="tools">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>Custom HTTP tools</h3>
+                <span class="hint">Executed by the Gateway</span>
+              </div>
+              <p class="muted">
+                Give the assistant project-specific tools without forking the core. GET arguments
+                become query parameters; POST arguments become a JSON body. Header values are
+                encrypted at rest and are never shown again.
+              </p>
+              <div id="tools" class="stack"></div>
+              <p id="tools-message" class="message" role="status"></p>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3 id="tool-form-title">New tool</h3>
+                <button id="tool-reset" class="btn btn-small" type="button">New</button>
+              </div>
+              <form id="tool-form" class="form">
+                <input id="tool-id" type="hidden" />
+                <label>Name
+                  <input id="tool-name" name="name" placeholder="lookup_order" required maxlength="64" />
+                </label>
+                <label>Description
+                  <textarea id="tool-description" name="description" rows="3" placeholder="Look up an order by id and return its status." required maxlength="1000"></textarea>
+                </label>
+                <div class="form-row">
+                  <label>Method
+                    <select id="tool-method" name="method">
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                    </select>
+                  </label>
+                  <label>Timeout (ms)
+                    <input id="tool-timeout" name="timeout_ms" type="number" min="1000" max="30000" step="500" value="10000" />
+                  </label>
+                </div>
+                <label>URL
+                  <input id="tool-url" name="url" placeholder="https://api.example.com/orders" required />
+                </label>
+                <label>Parameters (JSON Schema)
+                  <textarea id="tool-parameters" name="parameters" rows="6" spellcheck="false">{
+  "type": "object",
+  "properties": {},
+  "required": []
+}</textarea>
+                </label>
+                <label>Headers (JSON, write-only)
+                  <textarea id="tool-headers" name="headers" rows="3" spellcheck="false" placeholder='{"Authorization": "Bearer ..."}'></textarea>
+                </label>
+                <label class="check">
+                  <input id="tool-enabled" name="enabled" type="checkbox" checked /> Enabled
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save tool</button>
+                  <button id="tool-test" class="btn" type="button">Test saved tool</button>
+                </div>
+                <p id="tool-form-message" class="message" role="status"></p>
+                <pre id="tool-test-result" class="snippet" hidden></pre>
+              </form>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Audit trail</h3>
+              <span class="hint">Latest tool calls</span>
+            </div>
+            <div id="audit" class="stack"></div>
           </article>
         </section>
 

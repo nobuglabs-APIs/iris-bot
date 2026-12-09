@@ -125,6 +125,94 @@ pub struct SignalCreate {
     pub metadata: Value,
 }
 
+#[derive(Debug, Clone, FromRow)]
+pub struct ToolRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+    pub method: String,
+    pub url: String,
+    pub headers_enc: String,
+    pub enabled: bool,
+    pub timeout_ms: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolView {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+    pub method: String,
+    pub url: String,
+    pub header_names: Vec<String>,
+    pub has_headers: bool,
+    pub enabled: bool,
+    pub timeout_ms: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateTool {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub parameters: Option<Value>,
+    #[serde(default)]
+    pub method: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Option<Value>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub timeout_ms: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateTool {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub parameters: Option<Value>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: Option<Value>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub timeout_ms: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TestTool {
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct AuditRow {
+    pub id: i64,
+    pub conversation_id: Option<Uuid>,
+    pub kind: String,
+    pub tool_name: Option<String>,
+    pub ok: Option<bool>,
+    pub latency_ms: Option<i64>,
+    pub detail: Value,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 pub struct ConversationRow {
     pub id: Uuid,

@@ -7,7 +7,8 @@ Runs against a stack started with `docker compose up --build`:
 
 It creates a project through the Gateway, configures the offline mock provider,
 sends a friction message, asks what to build next, and verifies that the Engine
-returned at least one ranked decision. The created project is left in place so
+returned at least one ranked decision. It also registers a custom HTTP tool,
+executes it, and checks the audit trail. The created project is left in place so
 it can be inspected in the console.
 """
 
@@ -50,6 +51,9 @@ CONSOLE_ORIGIN = os.environ.get("IRIS_CONSOLE_ORIGIN") or (
 ADMIN_TOKEN = os.environ.get("GATEWAY_ADMIN_TOKEN") or ENV.get(
     "GATEWAY_ADMIN_TOKEN", "dev-gateway-admin-token-change-me"
 )
+# Reachable from inside the Compose network. Override when running the smoke
+# test against a deployment where the console has a different hostname.
+TOOL_URL = os.environ.get("IRIS_SMOKE_TOOL_URL", "http://console/demo/tool.json")
 
 
 def request(
@@ -176,6 +180,64 @@ def main() -> int:
         or "unknown"
     )
     print(f"✓ {len(items)} ranked decision(s); top: {action}")
+
+    created_tool = admin(
+        "POST",
+        f"/v1/admin/projects/{project_id}/tools",
+        {
+            "name": "lookup_order",
+            "description": "Look up the demo order status and carrier.",
+            "method": "GET",
+            "url": TOOL_URL,
+            "headers": {"Authorization": "Bearer smoke-secret"},
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    )
+    tool_id = created_tool["tool"]["id"]
+    listed = admin("GET", f"/v1/admin/projects/{project_id}/tools")
+    listed_tools = listed.get("data") or []
+    if not listed_tools or not listed_tools[0].get("has_headers"):
+        raise SystemExit("Custom tool headers were not stored")
+    if "smoke-secret" in json.dumps(listed_tools):
+        raise SystemExit("Custom tool headers leaked in the admin response")
+    print(f"✓ custom HTTP tool registered: {tool_id} (headers encrypted)")
+
+    tool_turn = request(
+        "POST",
+        "/v1/chat",
+        {
+            "message": "Please use lookup_order to check order A-1042.",
+            "conversation_id": conversation_id,
+            "context": {"url": "http://localhost:8080/demo/", "title": "Forma demo"},
+        },
+        headers=widget_headers,
+        origin=CONSOLE_ORIGIN,
+    )
+    tool_reply = tool_turn.get("reply", "")
+    if "A-1042" not in tool_reply and "shipped" not in tool_reply:
+        raise SystemExit(f"Assistant did not use the custom tool: {tool_turn}")
+    print("✓ assistant called the project tool in a chat turn")
+
+    tested = admin(
+        "POST",
+        f"/v1/admin/projects/{project_id}/tools/{tool_id}/test",
+        {"arguments": {}},
+    )
+    result_body = ((tested.get("result") or {}).get("body")) or {}
+    if not tested.get("ok") or (result_body.get("order") or {}).get("status") != "shipped":
+        raise SystemExit(f"Custom tool execution failed: {tested}")
+    print("✓ custom tool executed through the admin test endpoint")
+
+    audit = admin("GET", f"/v1/admin/projects/{project_id}/audit?limit=20")
+    events = audit.get("data") or []
+    kinds = {
+        event.get("kind")
+        for event in events
+        if event.get("tool_name") == "lookup_order" and event.get("ok")
+    }
+    if not {"tool_call", "tool_test"} <= kinds:
+        raise SystemExit(f"Tool calls were not recorded in the audit trail: {events}")
+    print("✓ chat and test tool calls recorded in the audit trail")
 
     demo_url = f"{CONSOLE_ORIGIN}/demo/?{urlencode({'apiUrl': GATEWAY, 'apiKey': widget_key})}"
     print("\nSmoke test passed. Inspect it in the console:")

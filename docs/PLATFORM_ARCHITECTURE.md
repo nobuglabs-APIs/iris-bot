@@ -124,14 +124,17 @@ Owns the assistant plane:
 - conversation and turn lifecycle, persisted server-side;
 - assistant/bot configuration resolution for a project;
 - system prompt assembly and supplied context;
-- a fixed, read-only Engine tool catalog and execution;
+- a read-only Engine tool catalog plus per-project HTTP tools declared with a
+  JSON schema;
 - SSE streaming to the widget;
 - per-turn token usage and latency records;
+- a durable tool-call audit trail;
 - token issuance for runtime turns and Engine tool calls.
 
-The current Gateway does not yet provide general MCP registration, write-tool
-grants or approvals, a durable audit log, or chat rate limits. Those are
-roadmap work; Engine signal ingestion has its own per-project rate limit.
+The current Gateway does not yet provide MCP registration, write-tool grants or
+approvals, knowledge ingestion, per-project taxonomy templates, or chat rate
+limits. Those are roadmap work; Engine signal ingestion has its own per-project
+rate limit.
 
 The gateway is the only component that talks to both the runtime and the
 Engine on behalf of a conversation. It never stores LLM provider keys; those
@@ -247,7 +250,8 @@ Hosts adapt Iris-Bot without forking the core:
 
 - **Persona and knowledge** — configuration and versioned documents.
 - **Tools** — declared JSON-schema tools, implemented by the host over HTTP or
-  MCP; execution stays in the gateway.
+  MCP; execution stays in the gateway. HTTP tools and their audit trail are
+  implemented; MCP is next.
 - **MCP servers** — registered per project with explicit capability grants;
   read-only by default, writes require approval policy.
 - **Signal taxonomy** — per-project categories, intents, event names, severity
@@ -272,7 +276,7 @@ Hosts adapt Iris-Bot without forking the core:
 Additional rules:
 
 - validate `Origin` and rate-limit ingestion per project;
-- conversations and tool calls are audited with actor, project, and turn IDs;
+- conversations and tool calls are audited with project and conversation IDs;
 - MCP writes require explicit grants and, where configured, human approval;
 - PII masking applies before signals are persisted;
 - logs never contain provider keys, full prompts by default, or customer data.
@@ -302,9 +306,10 @@ depend on them.
 3. **Console vertical (done)** — project setup, widget snippet, provider
    config, signals/cases/decisions/conversations, demo storefront, and the
    "what to build next" flow.
-4. **Hardening and extensibility (next)** — Gateway chat rate limits and
-   audit events, general tool registry, MCP gateway with grants and approvals,
-   knowledge ingestion, per-project taxonomy and templates.
+4. **Hardening and extensibility (in progress)** — done: general HTTP tool
+   registry and durable tool-call audit events. Next: Gateway chat rate limits,
+   MCP gateway with grants and approvals, knowledge ingestion, per-project
+   taxonomy and templates.
 5. **Managed parity** — QuickBit Cloud control-plane adapter, managed LLM plan
    with fair use and metering, white-label console, migration tooling.
 

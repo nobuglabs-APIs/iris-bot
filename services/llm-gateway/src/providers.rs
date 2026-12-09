@@ -46,7 +46,7 @@ pub async fn complete(
     timeout_seconds: u64,
 ) -> Result<Value, ProviderError> {
     if config.provider == "mock" {
-        return Ok(crate::mock::complete(&config.model, messages));
+        return Ok(crate::mock::complete(&config.model, messages, tools));
     }
 
     if config.base_url.trim().is_empty() {

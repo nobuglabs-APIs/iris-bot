@@ -18,6 +18,10 @@ pub struct Config {
     pub turn_ttl_seconds: i64,
     pub max_tool_rounds: usize,
     pub request_timeout_seconds: u64,
+    /// Allows custom tools to target loopback, private, and link-local hosts.
+    /// Off by default to limit server-side request forgery; development stacks
+    /// that integrate tools on the Docker network can enable it explicitly.
+    pub allow_private_tool_urls: bool,
 }
 
 impl Config {
@@ -67,6 +71,13 @@ impl Config {
             request_timeout_seconds: env_value("IRIS_REQUEST_TIMEOUT_SECONDS")
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(60),
+            allow_private_tool_urls: matches!(
+                env_value("GATEWAY_ALLOW_PRIVATE_TOOL_URLS")
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
         })
     }
 }

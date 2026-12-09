@@ -122,6 +122,9 @@ services:
       IRIS_TURN_TTL_SECONDS: ${IRIS_TURN_TTL_SECONDS:-120}
       IRIS_MAX_TOOL_ROUNDS: ${IRIS_MAX_TOOL_ROUNDS:-4}
       IRIS_REQUEST_TIMEOUT_SECONDS: ${IRIS_REQUEST_TIMEOUT_SECONDS:-60}
+      # Development default: the demo tool lives on the private Compose network.
+      # Set to false in production unless host tools intentionally use private hosts.
+      GATEWAY_ALLOW_PRIVATE_TOOL_URLS: ${GATEWAY_ALLOW_PRIVATE_TOOL_URLS:-true}
       RUST_LOG: ${RUST_LOG:-info,sqlx=warn}
     ports:
       - "${GATEWAY_PORT:-8088}:8088"

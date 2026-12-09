@@ -55,8 +55,9 @@ walkthrough, provider configuration, and troubleshooting.
 - `crates/iris-bot-internal/`: shared HMAC turn-token signing and
   AES-256-GCM secret encryption for the Gateway and LLM Gateway.
 - `services/iris-gateway/`: Rust conversation gateway. It owns conversations,
-  SSE chat, origin policy, the read-only tool catalogue, signal submission, and
-  the admin API used by the console.
+  SSE chat, origin policy, the read-only Engine tool catalogue, per-project HTTP
+  tools, tool-call audit, signal submission, and the admin API used by the
+  console.
 - `services/iris-runtime/`: stateless Python turn runtime. It verifies a
   short-lived token, calls the LLM Gateway, and holds no provider or database
   credentials.
@@ -64,8 +65,8 @@ walkthrough, provider configuration, and troubleshooting.
   local providers, encrypted key storage, token metering, and optional daily
   quotas.
 - `apps/console/`: self-hosted console for projects, provider setup, snippets,
-  signals, conversations, and ranked decisions. It also serves the demo
-  storefront at `/demo/`.
+  custom tools, signals, conversations, audit, and ranked decisions. It also
+  serves the demo storefront at `/demo/`.
 - `static/`: readable widget and Iris mascot sources served by the Gateway and
   the Engine API.
 - `packages/widget/`: universal browser loader and React/NPM package
@@ -249,6 +250,31 @@ npm run build
 
 See [the widget guide](packages/widget/README.md) for script-tag,
 JavaScript, and React integrations.
+
+## Extend the assistant with project tools
+
+Any host can add HTTP tools to a project without forking the core. Open the
+console's **Tools** tab (or use the admin API) to register a tool with a name,
+description, JSON Schema, method (`GET` or `POST`), URL, and optional headers.
+
+- `GET` arguments become query parameters; `POST` arguments become the JSON body.
+- Header values are encrypted with `GATEWAY_ENCRYPTION_KEY` and never returned by
+  the API.
+- The Gateway blocks loopback, private, and link-local destinations unless
+  `GATEWAY_ALLOW_PRIVATE_TOOL_URLS=true`, does not follow redirects, and caps
+  execution time and response size.
+- Every tool call and manual test is recorded in the project audit trail
+  (`GET /v1/admin/projects/{id}/audit`).
+
+```sh
+curl -X POST http://localhost:8088/v1/admin/projects/$PROJECT_ID/tools \
+  -H "x-gateway-admin-token: $GATEWAY_ADMIN_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"name":"lookup_order","description":"Look up an order.","method":"GET","url":"https://api.example.com/orders","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}'
+```
+
+The assistant sees enabled tools next to the built-in Engine tools. Built-in
+names are reserved.
 
 ## Compatibility during the Iris-Bot rename
 

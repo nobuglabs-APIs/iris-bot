@@ -5,7 +5,7 @@ This guide brings up the complete Iris-Bot vertical slice locally:
 ```
 browser ── widget ──> Gateway :8088 ──> Runtime (internal :8083) ──> LLM Gateway (internal :8082)
                           │                                     │
-                          │ read-only tools                     │ BYO / local model
+                          │ Engine + host tools                 │ BYO / local model
                           ▼                                     ▼
                       Engine :8081  <── signals ───────────  provider
                           │
@@ -81,7 +81,8 @@ python3 scripts/smoke.py
 
 The script creates a project, configures the mock provider, sends a friction
 signal, asks what to build next, and asserts that at least one ranked decision
-exists. It prints the console and demo URLs for inspection.
+exists. It also registers a custom HTTP tool, executes it, and checks the audit
+trail. It prints the console and demo URLs for inspection.
 
 ## 5. Configure a real model
 
@@ -125,6 +126,31 @@ the Gateway; the browser history is no longer authoritative.
 For production, put the Gateway behind HTTPS, set `GATEWAY_PUBLIC_URL` to its
 public origin, and add every embedding origin to the project.
 
+## 7. Add a project tool
+
+The **Tools** tab registers HTTP tools that the assistant can call for this
+project. A tool declares a JSON Schema; `GET` arguments are sent as query
+parameters and `POST` arguments as a JSON body. Header values are encrypted with
+`GATEWAY_ENCRYPTION_KEY` and never returned by the API.
+
+The demo stack serves an example payload at `http://console/demo/tool.json`.
+Register it with:
+
+- **Name**: `lookup_order`
+- **Description**: `Look up the demo order status and carrier.`
+- **Method**: `GET`
+- **URL**: `http://console/demo/tool.json`
+- **Parameters**: `{"type":"object","properties":{},"required":[]}`
+
+Click **Save tool**, then **Test**. The result and the audit entry appear below.
+With the offline mock provider, name the tool explicitly in chat (for example
+`Use lookup_order to check order A-1042.`) so the deterministic demo calls it;
+real providers choose from the catalog on their own.
+`GATEWAY_ALLOW_PRIVATE_TOOL_URLS=true` is a development default so the Gateway
+can reach the console container; set it to `false` in production unless tools
+intentionally live on private hosts. Redirects are not followed, and loopback,
+private, and link-local destinations are blocked when the flag is off.
+
 ## Contracts
 
 ### Public widget API
@@ -156,6 +182,10 @@ All admin routes use `x-gateway-admin-token` (or a Bearer admin token).
 | `POST /v1/admin/projects/{id}/signals` | Queue a signal. |
 | `GET /v1/admin/projects/{id}/conversations` | Gateway-owned conversations. |
 | `GET /v1/admin/conversations/{id}` | Full conversation transcript. |
+| `GET/POST /v1/admin/projects/{id}/tools` | List or register custom HTTP tools. |
+| `PATCH/DELETE /v1/admin/projects/{id}/tools/{tool_id}` | Update or delete a tool. |
+| `POST /v1/admin/projects/{id}/tools/{tool_id}/test` | Execute a tool with test arguments. |
+| `GET /v1/admin/projects/{id}/audit` | Recent tool-call and test audit events. |
 | `GET/PUT /v1/admin/projects/{id}/llm` | Read or configure the provider. |
 | `POST /v1/admin/projects/{id}/llm/test` | Test the configured provider. |
 | `GET /v1/admin/projects/{id}/usage` | Token metering and daily limit. |

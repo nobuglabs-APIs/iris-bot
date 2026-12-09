@@ -2,9 +2,9 @@ use crate::{
     config::{valid_origin, Config as AppConfig},
     error::GatewayError,
     models::{
-        default_greeting, default_system_prompt, origins, AnalyzeRequest, ChatRequest,
-        ConversationRow, ConversationView, CreateProject, HistoryMessage, MessageRow, ProjectRow,
-        SignalCreate, UpdateProject,
+        default_greeting, default_system_prompt, origins, AnalyzeRequest, AuditRow, ChatRequest,
+        ConversationRow, ConversationView, CreateProject, CreateTool, HistoryMessage, MessageRow,
+        ProjectRow, SignalCreate, TestTool, ToolRow, UpdateProject, UpdateTool,
     },
     tools,
 };
@@ -46,6 +46,12 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(create_project_signal)
         .service(project_conversations)
         .service(conversation_detail)
+        .service(list_tools)
+        .service(create_tool)
+        .service(update_tool)
+        .service(delete_tool)
+        .service(test_tool)
+        .service(project_audit)
         .service(project_refresh)
         .service(get_llm_config)
         .service(put_llm_config)
@@ -661,6 +667,352 @@ async fn conversation_detail(
     })))
 }
 
+// ── Admin: tools and audit ──────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+#[actix_web::get("/v1/admin/projects/{project_id}/tools")]
+async fn list_tools(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    project_id: web::Path<Uuid>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    load_project(pool.get_ref(), *project_id).await?;
+    let tools = load_tools(pool.get_ref(), *project_id).await?;
+    let data = tools
+        .iter()
+        .map(|tool| tools::view(&app, tool))
+        .collect::<Vec<_>>();
+    Ok(HttpResponse::Ok().json(json!({"data": data})))
+}
+
+#[actix_web::post("/v1/admin/projects/{project_id}/tools")]
+async fn create_tool(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    project_id: web::Path<Uuid>,
+    body: web::Json<CreateTool>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    let project = load_project(pool.get_ref(), *project_id).await?;
+
+    let name = body.name.trim();
+    tools::validate_tool_name(name).map_err(GatewayError::BadRequest)?;
+    let description = body.description.trim();
+    tools::validate_tool_description(description).map_err(GatewayError::BadRequest)?;
+    let parameters = body
+        .parameters
+        .clone()
+        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+    tools::validate_parameters(&parameters).map_err(GatewayError::BadRequest)?;
+    let method = tool_method(body.method.as_deref())?;
+    let url = body.url.trim();
+    tools::validate_tool_url(url, app.allow_private_tool_urls).map_err(GatewayError::BadRequest)?;
+    let headers = body.headers.clone().unwrap_or_else(|| json!({}));
+    tools::validate_headers(&headers).map_err(GatewayError::BadRequest)?;
+    let headers_enc = encrypt_headers(&app, &headers)?;
+    let timeout_ms = tool_timeout(body.timeout_ms.unwrap_or(10_000));
+
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO gateway_tools \
+         (id, project_id, name, description, parameters, method, url, headers_enc, enabled, timeout_ms) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(id)
+    .bind(project.id)
+    .bind(name)
+    .bind(description)
+    .bind(&parameters)
+    .bind(&method)
+    .bind(url)
+    .bind(&headers_enc)
+    .bind(body.enabled.unwrap_or(true))
+    .bind(timeout_ms)
+    .execute(pool.get_ref())
+    .await
+    .map_err(map_tool_write_error)?;
+
+    let tool = load_tool(pool.get_ref(), project.id, id).await?;
+    Ok(HttpResponse::Created().json(json!({"tool": tools::view(&app, &tool)})))
+}
+
+#[actix_web::patch("/v1/admin/projects/{project_id}/tools/{tool_id}")]
+async fn update_tool(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    path: web::Path<(Uuid, Uuid)>,
+    body: web::Json<UpdateTool>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    let (project_id, tool_id) = *path;
+    let existing = load_tool(pool.get_ref(), project_id, tool_id).await?;
+
+    let name = match body.name.as_deref() {
+        Some(value) => {
+            let value = value.trim();
+            tools::validate_tool_name(value).map_err(GatewayError::BadRequest)?;
+            value.to_owned()
+        }
+        None => existing.name.clone(),
+    };
+    let description = match body.description.as_deref() {
+        Some(value) => {
+            let value = value.trim();
+            tools::validate_tool_description(value).map_err(GatewayError::BadRequest)?;
+            value.to_owned()
+        }
+        None => existing.description.clone(),
+    };
+    let parameters = body
+        .parameters
+        .clone()
+        .unwrap_or_else(|| existing.parameters.clone());
+    tools::validate_parameters(&parameters).map_err(GatewayError::BadRequest)?;
+    let method = match body.method.as_deref() {
+        Some(value) => tool_method(Some(value))?,
+        None => existing.method.clone(),
+    };
+    let url = match body.url.as_deref() {
+        Some(value) => {
+            let value = value.trim();
+            tools::validate_tool_url(value, app.allow_private_tool_urls)
+                .map_err(GatewayError::BadRequest)?;
+            value.to_owned()
+        }
+        None => existing.url.clone(),
+    };
+    let headers_enc = match &body.headers {
+        Some(headers) => {
+            tools::validate_headers(headers).map_err(GatewayError::BadRequest)?;
+            encrypt_headers(&app, headers)?
+        }
+        None => existing.headers_enc.clone(),
+    };
+    let timeout_ms = tool_timeout(body.timeout_ms.unwrap_or(existing.timeout_ms));
+
+    sqlx::query(
+        "UPDATE gateway_tools SET name = $3, description = $4, parameters = $5, method = $6, \
+         url = $7, headers_enc = $8, enabled = $9, timeout_ms = $10, updated_at = now() \
+         WHERE id = $1 AND project_id = $2",
+    )
+    .bind(tool_id)
+    .bind(project_id)
+    .bind(&name)
+    .bind(&description)
+    .bind(&parameters)
+    .bind(&method)
+    .bind(&url)
+    .bind(&headers_enc)
+    .bind(body.enabled.unwrap_or(existing.enabled))
+    .bind(timeout_ms)
+    .execute(pool.get_ref())
+    .await
+    .map_err(map_tool_write_error)?;
+
+    let tool = load_tool(pool.get_ref(), project_id, tool_id).await?;
+    Ok(HttpResponse::Ok().json(json!({"tool": tools::view(&app, &tool)})))
+}
+
+#[actix_web::delete("/v1/admin/projects/{project_id}/tools/{tool_id}")]
+async fn delete_tool(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    path: web::Path<(Uuid, Uuid)>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    let (project_id, tool_id) = *path;
+    load_project(pool.get_ref(), project_id).await?;
+    let result = sqlx::query("DELETE FROM gateway_tools WHERE id = $1 AND project_id = $2")
+        .bind(tool_id)
+        .bind(project_id)
+        .execute(pool.get_ref())
+        .await
+        .map_err(|error| GatewayError::internal(error, "delete tool"))?;
+    if result.rows_affected() == 0 {
+        return Err(GatewayError::NotFound("Tool not found".to_owned()));
+    }
+    Ok(HttpResponse::Ok().json(json!({"deleted": true})))
+}
+
+#[actix_web::post("/v1/admin/projects/{project_id}/tools/{tool_id}/test")]
+async fn test_tool(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    client: web::Data<reqwest::Client>,
+    path: web::Path<(Uuid, Uuid)>,
+    body: web::Json<TestTool>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    let (project_id, tool_id) = *path;
+    let project = load_project(pool.get_ref(), project_id).await?;
+    let tool = load_tool(pool.get_ref(), project_id, tool_id).await?;
+    let arguments = if body.arguments.is_null() {
+        json!({})
+    } else {
+        body.arguments.clone()
+    };
+
+    let started = Instant::now();
+    let outcome = tools::execute(
+        client.as_ref(),
+        &app,
+        &project,
+        std::slice::from_ref(&tool),
+        &tool.name,
+        &arguments,
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as i64;
+    let (ok, payload) = match outcome {
+        Ok(value) => {
+            let ok = value.get("error").is_none();
+            (ok, json!({"ok": ok, "result": value}))
+        }
+        Err(error) => (false, json!({"ok": false, "error": error.to_string()})),
+    };
+    record_audit(
+        pool.get_ref(),
+        project.id,
+        None,
+        "tool_test",
+        Some(&tool.name),
+        ok,
+        latency_ms,
+        json!({}),
+    )
+    .await;
+    Ok(HttpResponse::Ok().json(payload))
+}
+
+#[actix_web::get("/v1/admin/projects/{project_id}/audit")]
+async fn project_audit(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    project_id: web::Path<Uuid>,
+    query: web::Query<AuditQuery>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    load_project(pool.get_ref(), *project_id).await?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let rows = sqlx::query_as::<_, AuditRow>(
+        "SELECT id, conversation_id, kind, tool_name, ok, latency_ms, detail, created_at \
+         FROM gateway_audit_events WHERE project_id = $1 ORDER BY id DESC LIMIT $2",
+    )
+    .bind(*project_id)
+    .bind(limit)
+    .fetch_all(pool.get_ref())
+    .await
+    .map_err(|error| GatewayError::internal(error, "list audit events"))?;
+    Ok(HttpResponse::Ok().json(json!({"data": rows})))
+}
+
+async fn load_tools(pool: &PgPool, project_id: Uuid) -> Result<Vec<ToolRow>, GatewayError> {
+    sqlx::query_as::<_, ToolRow>(
+        "SELECT id, project_id, name, description, parameters, method, url, headers_enc, \
+         enabled, timeout_ms, created_at, updated_at \
+         FROM gateway_tools WHERE project_id = $1 ORDER BY created_at, name",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| GatewayError::internal(error, "load tools"))
+}
+
+async fn load_tool(
+    pool: &PgPool,
+    project_id: Uuid,
+    tool_id: Uuid,
+) -> Result<ToolRow, GatewayError> {
+    sqlx::query_as::<_, ToolRow>(
+        "SELECT id, project_id, name, description, parameters, method, url, headers_enc, \
+         enabled, timeout_ms, created_at, updated_at \
+         FROM gateway_tools WHERE id = $1 AND project_id = $2",
+    )
+    .bind(tool_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| GatewayError::internal(error, "load tool"))?
+    .ok_or_else(|| GatewayError::NotFound("Tool not found".to_owned()))
+}
+
+fn tool_method(method: Option<&str>) -> Result<String, GatewayError> {
+    let method = method.unwrap_or("POST").trim().to_ascii_uppercase();
+    match method.as_str() {
+        "GET" | "POST" => Ok(method),
+        _ => Err(GatewayError::BadRequest(
+            "method must be GET or POST".to_owned(),
+        )),
+    }
+}
+
+fn tool_timeout(timeout_ms: i32) -> i32 {
+    timeout_ms.clamp(tools::MIN_TOOL_TIMEOUT_MS, tools::MAX_TOOL_TIMEOUT_MS)
+}
+
+fn encrypt_headers(app: &AppConfig, headers: &Value) -> Result<String, GatewayError> {
+    if headers
+        .as_object()
+        .is_some_and(|headers| headers.is_empty())
+    {
+        return Ok(String::new());
+    }
+    encrypt_secret(&app.encryption_key, &headers.to_string())
+        .map_err(|error| GatewayError::internal(error, "encrypt tool headers"))
+}
+
+fn map_tool_write_error(error: sqlx::Error) -> GatewayError {
+    if error
+        .as_database_error()
+        .is_some_and(|error| error.is_unique_violation())
+    {
+        GatewayError::BadRequest("a tool with this name already exists".to_owned())
+    } else {
+        GatewayError::internal(error, "write tool")
+    }
+}
+
+async fn record_audit(
+    pool: &PgPool,
+    project_id: Uuid,
+    conversation_id: Option<Uuid>,
+    kind: &str,
+    tool_name: Option<&str>,
+    ok: bool,
+    latency_ms: i64,
+    detail: Value,
+) {
+    if let Err(error) = sqlx::query(
+        "INSERT INTO gateway_audit_events \
+         (project_id, conversation_id, kind, tool_name, ok, latency_ms, detail) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(project_id)
+    .bind(conversation_id)
+    .bind(kind)
+    .bind(tool_name)
+    .bind(ok)
+    .bind(latency_ms)
+    .bind(&detail)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(error = %error, "failed to record audit event");
+    }
+}
+
 // ── Admin: LLM configuration and usage (proxied) ────────────────────────────
 
 #[actix_web::get("/v1/admin/projects/{project_id}/llm")]
@@ -844,7 +1196,8 @@ async fn run_turn(
 
     let mut messages = load_prompt_messages(pool, conversation_id).await?;
     let system_prompt = build_system_prompt(project, body.context.as_ref());
-    let tool_catalog = tools::catalog();
+    let custom_tools = load_tools(pool, project.id).await?;
+    let tool_catalog = tools::catalog(&custom_tools);
     let token = sign_turn(
         &app.signing_key,
         &project.engine_project_id.to_string(),
@@ -923,12 +1276,30 @@ async fn run_turn(
                 .and_then(Value::as_str)
                 .and_then(|value| serde_json::from_str::<Value>(value).ok())
                 .unwrap_or_else(|| json!({}));
-            let result = match tools::execute(client, app, project, name, &arguments).await {
-                Ok(value) => value,
-                Err(error) => json!({"error": "tool_failed", "message": error.to_string()}),
-            };
+            let tool_started = Instant::now();
+            let result =
+                match tools::execute(client, app, project, &custom_tools, name, &arguments).await {
+                    Ok(value) => value,
+                    Err(error) => json!({"error": "tool_failed", "message": error.to_string()}),
+                };
+            let tool_latency_ms = tool_started.elapsed().as_millis() as i64;
             let failed = result.get("error").is_some();
-            executed_tools.push(json!({"name": name, "failed": failed}));
+            executed_tools.push(json!({
+                "name": name,
+                "failed": failed,
+                "latency_ms": tool_latency_ms,
+            }));
+            record_audit(
+                pool,
+                project.id,
+                Some(conversation_id),
+                "tool_call",
+                Some(name),
+                !failed,
+                tool_latency_ms,
+                json!({"round": rounds}),
+            )
+            .await;
             let content = serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_owned());
 
             sqlx::query(
