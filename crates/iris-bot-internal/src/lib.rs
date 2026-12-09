@@ -44,6 +44,18 @@ pub struct TurnClaims {
     pub exp: i64,
 }
 
+/// Claims of a scoped gateway grant. A grant is issued by a control plane (or
+/// an administrator) and authorizes a narrow set of operations on exactly one
+/// project. It never replaces the admin token and carries no provider or
+/// Engine credentials.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GrantClaims {
+    pub v: u8,
+    pub project_id: String,
+    pub scopes: Vec<String>,
+    pub exp: i64,
+}
+
 /// Signs a short-lived turn token. The token is scoped to exactly one project
 /// and one conversation; it carries no provider or Engine credentials.
 pub fn sign_turn(
@@ -111,6 +123,85 @@ pub fn verify_turn(secret: &[u8], token: &str) -> Result<TurnClaims, InternalErr
         ));
     }
     if claims.project_id.is_empty() || claims.conversation_id.is_empty() {
+        return Err(InternalError::InvalidToken("missing claims".to_owned()));
+    }
+    if claims.exp < now_unix() {
+        return Err(InternalError::ExpiredToken);
+    }
+    Ok(claims)
+}
+
+/// Signs a scoped gateway grant. The grant is bound to one project and one
+/// list of scopes, and expires after `ttl_seconds`.
+pub fn sign_grant(
+    secret: &[u8],
+    project_id: &str,
+    scopes: &[String],
+    ttl_seconds: i64,
+) -> Result<String, InternalError> {
+    if secret.len() < 16 {
+        return Err(InternalError::InvalidKey(
+            "signing key must contain at least 16 bytes".to_owned(),
+        ));
+    }
+    if project_id.is_empty() || scopes.is_empty() {
+        return Err(InternalError::InvalidToken(
+            "project_id and at least one scope are required".to_owned(),
+        ));
+    }
+    if ttl_seconds <= 0 {
+        return Err(InternalError::InvalidToken(
+            "ttl_seconds must be positive".to_owned(),
+        ));
+    }
+    let exp = now_unix().saturating_add(ttl_seconds);
+    let claims = GrantClaims {
+        v: TOKEN_VERSION,
+        project_id: project_id.to_owned(),
+        scopes: scopes.to_vec(),
+        exp,
+    };
+    let payload = serde_json::to_vec(&claims).map_err(|_| InternalError::Serialization)?;
+    let payload_b64 = general_purpose::URL_SAFE_NO_PAD.encode(payload);
+    let signature = sign(secret, payload_b64.as_bytes())?;
+    Ok(format!("{payload_b64}.{signature}"))
+}
+
+/// Verifies a scoped gateway grant and returns its claims.
+pub fn verify_grant(secret: &[u8], token: &str) -> Result<GrantClaims, InternalError> {
+    let mut parts = token.split('.');
+    let payload_b64 = parts
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| InternalError::InvalidToken("missing payload".to_owned()))?;
+    let signature = parts
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| InternalError::InvalidToken("missing signature".to_owned()))?;
+    if parts.next().is_some() {
+        return Err(InternalError::InvalidToken("too many parts".to_owned()));
+    }
+
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret)
+        .map_err(|_| InternalError::InvalidKey("invalid signing key".to_owned()))?;
+    mac.update(payload_b64.as_bytes());
+    let supplied = general_purpose::URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| InternalError::InvalidToken("invalid signature encoding".to_owned()))?;
+    mac.verify_slice(&supplied)
+        .map_err(|_| InternalError::InvalidToken("signature mismatch".to_owned()))?;
+
+    let payload = general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|_| InternalError::InvalidToken("invalid payload".to_owned()))?;
+    let claims = serde_json::from_slice::<GrantClaims>(&payload)
+        .map_err(|_| InternalError::InvalidToken("invalid payload".to_owned()))?;
+    if claims.v != TOKEN_VERSION {
+        return Err(InternalError::InvalidToken(
+            "unsupported version".to_owned(),
+        ));
+    }
+    if claims.project_id.is_empty() || claims.scopes.is_empty() {
         return Err(InternalError::InvalidToken("missing claims".to_owned()));
     }
     if claims.exp < now_unix() {
@@ -276,6 +367,25 @@ mod tests {
         tampered[index] = if byte == b'A' { b'B' } else { b'A' };
         let tampered = String::from_utf8(tampered).unwrap();
         assert!(verify_turn(secret, &tampered).is_err());
+    }
+
+    #[test]
+    fn grant_roundtrip_scopes_to_one_project() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let scopes = vec!["project:read".to_owned(), "tools:write".to_owned()];
+        let token = sign_grant(secret, "project-a", &scopes, 60).unwrap();
+        let claims = verify_grant(secret, &token).unwrap();
+        assert_eq!(claims.project_id, "project-a");
+        assert_eq!(claims.scopes, scopes);
+        assert!(verify_grant(b"different-signing-key-32-bytes-long", &token).is_err());
+    }
+
+    #[test]
+    fn grant_rejects_expiry_and_empty_scopes() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        assert!(sign_grant(secret, "project-a", &[], 60).is_err());
+        assert!(sign_grant(secret, "project-a", &["read".to_owned()], -10).is_err());
+        assert!(sign_grant(secret, "project-a", &["read".to_owned()], 0).is_err());
     }
 
     #[test]

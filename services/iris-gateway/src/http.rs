@@ -1,7 +1,7 @@
 use crate::{
     config::{valid_origin, Config as AppConfig},
     error::GatewayError,
-    knowledge, mcp,
+    knowledge, mcp, models,
     models::{
         default_greeting, default_system_prompt, origins, AnalyzeRequest, ApprovalRow, AuditRow,
         ChatRequest, ConversationRow, ConversationView, CreateKnowledge, CreateMcpServer,
@@ -36,6 +36,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(serve_widget)
         .service(serve_iris)
         .service(widget_verify)
+        .service(widget_branding)
         .service(widget_analyze)
         .service(widget_chat)
         .service(chat)
@@ -75,7 +76,8 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .service(get_llm_config)
         .service(put_llm_config)
         .service(test_llm_config)
-        .service(get_usage);
+        .service(get_usage)
+        .service(issue_grant);
 }
 
 #[actix_web::get("/health")]
@@ -128,8 +130,55 @@ async fn widget_verify(
         "texts": {
             "greeting": project.greeting,
             "possoAjudar": project.greeting,
-        }
+        },
+        "branding": branding_config(&project),
     })))
+}
+
+/// Public endpoint that returns the white-label branding configuration for a
+/// project. The widget calls this to apply custom colors, logo, and CSS.
+#[actix_web::get("/widget/branding/{project_id}")]
+async fn widget_branding(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    project_id: web::Path<Uuid>,
+) -> Result<HttpResponse, GatewayError> {
+    // Validate origin but do not require a widget key; this is public
+    // configuration intended for the embed script to fetch before opening.
+    let project = load_project(pool.get_ref(), *project_id).await?;
+    if !authenticate_origin(&request, &project).await? {
+        return Err(GatewayError::Forbidden(
+            "Origin not allowed for this project".to_owned(),
+        ));
+    }
+    Ok(HttpResponse::Ok().json(branding_config(&project)))
+}
+
+fn branding_config(project: &ProjectRow) -> Value {
+    json!({
+        "name": if project.brand_name.is_empty() { project.name.clone() } else { project.brand_name.clone() },
+        "primaryColor": project.brand_primary_color,
+        "logoUrl": project.brand_logo_url,
+        "customCss": project.brand_custom_css,
+    })
+}
+
+/// Validates that the request origin is in the project's allowed_origins.
+async fn authenticate_origin(
+    request: &HttpRequest,
+    project: &ProjectRow,
+) -> Result<bool, GatewayError> {
+    let origin = request
+        .headers()
+        .get("Origin")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let allowed = origins(&project.allowed_origins);
+    if allowed.is_empty() {
+        return Ok(true);
+    }
+    Ok(allowed.iter().any(|a| a == origin))
 }
 
 #[actix_web::post("/widget/analyze")]
@@ -366,6 +415,20 @@ async fn create_project(
     knowledge::validate_rate_limits(chat_rate_limit_per_minute, visitor_rate_limit_per_minute)
         .map_err(GatewayError::BadRequest)?;
 
+    let brand_name = clean_option(&body.brand_name, 120).unwrap_or_default();
+    let brand_primary_color = clean_option(&body.brand_primary_color, 32).unwrap_or_default();
+    models::validate_brand_color(&brand_primary_color).map_err(GatewayError::BadRequest)?;
+    let brand_logo_url = clean_option(&body.brand_logo_url, 512).unwrap_or_default();
+    models::validate_brand_logo_url(&brand_logo_url).map_err(GatewayError::BadRequest)?;
+    let brand_custom_css = body
+        .brand_custom_css
+        .clone()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    if let Some(ref css) = brand_custom_css {
+        models::validate_brand_custom_css(css).map_err(GatewayError::BadRequest)?;
+    }
+
     let gateway_id = Uuid::new_v4();
     let external_reference = format!("iris-bot:{gateway_id}");
     let engine = engine_create_project(
@@ -392,8 +455,9 @@ async fn create_project(
         "INSERT INTO gateway_projects \
          (id, engine_project_id, name, allowed_origins, widget_key, widget_key_hash, \
           engine_service_key_enc, assistant_name, system_prompt, instructions, taxonomy, greeting, \
-          chat_rate_limit_per_minute, visitor_rate_limit_per_minute) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+          chat_rate_limit_per_minute, visitor_rate_limit_per_minute, \
+          brand_name, brand_primary_color, brand_logo_url, brand_custom_css) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
     )
     .bind(gateway_id)
     .bind(engine.engine_project_id)
@@ -409,6 +473,10 @@ async fn create_project(
     .bind(&greeting)
     .bind(chat_rate_limit_per_minute)
     .bind(visitor_rate_limit_per_minute)
+    .bind(&brand_name)
+    .bind(&brand_primary_color)
+    .bind(&brand_logo_url)
+    .bind(&brand_custom_css)
     .execute(pool.get_ref())
     .await
     .map_err(|error| GatewayError::internal(error, "store gateway project"))?;
@@ -489,6 +557,44 @@ async fn update_project(
     knowledge::validate_rate_limits(chat_rate_limit_per_minute, visitor_rate_limit_per_minute)
         .map_err(GatewayError::BadRequest)?;
 
+    let brand_name = body
+        .brand_name
+        .clone()
+        .map(|v| v.trim().to_owned())
+        .unwrap_or(project.brand_name);
+    models::validate_brand_name(&brand_name).map_err(GatewayError::BadRequest)?;
+    let brand_primary_color = body
+        .brand_primary_color
+        .clone()
+        .map(|v| v.trim().to_owned())
+        .unwrap_or(project.brand_primary_color);
+    models::validate_brand_color(&brand_primary_color).map_err(GatewayError::BadRequest)?;
+    let brand_logo_url = body
+        .brand_logo_url
+        .clone()
+        .map(|v| v.trim().to_owned())
+        .unwrap_or(project.brand_logo_url);
+    models::validate_brand_logo_url(&brand_logo_url).map_err(GatewayError::BadRequest)?;
+    let brand_custom_css = body
+        .brand_custom_css
+        .clone()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .or(project.brand_custom_css.clone());
+    if let Some(ref css) = brand_custom_css {
+        models::validate_brand_custom_css(css).map_err(GatewayError::BadRequest)?;
+    }
+    let plan_id = body
+        .plan_id
+        .clone()
+        .map(|v| v.trim().to_lowercase())
+        .filter(|v| !v.is_empty())
+        .or(project.plan_id.clone());
+    if let Some(ref pid) = plan_id {
+        let _ = models::validate_plan_id(pid).map_err(GatewayError::BadRequest)?;
+    }
+    let plan_managed = body.plan_managed.unwrap_or(project.plan_managed);
+
     engine_update_project(
         client.as_ref(),
         app.as_ref(),
@@ -501,7 +607,9 @@ async fn update_project(
     sqlx::query(
         "UPDATE gateway_projects SET name = $2, allowed_origins = $3, assistant_name = $4, \
          system_prompt = $5, instructions = $6, taxonomy = $7, greeting = $8, \
-         chat_rate_limit_per_minute = $9, visitor_rate_limit_per_minute = $10, updated_at = now() \
+         chat_rate_limit_per_minute = $9, visitor_rate_limit_per_minute = $10, \
+         brand_name = $11, brand_primary_color = $12, brand_logo_url = $13, \
+         brand_custom_css = $14, plan_id = $15, plan_managed = $16, updated_at = now() \
          WHERE id = $1",
     )
     .bind(project.id)
@@ -514,6 +622,12 @@ async fn update_project(
     .bind(&greeting)
     .bind(chat_rate_limit_per_minute)
     .bind(visitor_rate_limit_per_minute)
+    .bind(&brand_name)
+    .bind(&brand_primary_color)
+    .bind(&brand_logo_url)
+    .bind(&brand_custom_css)
+    .bind(&plan_id)
+    .bind(plan_managed)
     .execute(pool.get_ref())
     .await
     .map_err(|error| GatewayError::internal(error, "update gateway project"))?;
@@ -1647,6 +1761,69 @@ async fn get_usage(
     forward(response).await
 }
 
+// ── Control-plane adapter: scoped gateway grants ────────────────────────────
+///
+/// The private control plane (QuickBit Cloud) calls this endpoint to issue a
+/// short-lived grant that authorizes a narrow set of operations on exactly one
+/// project. The grant is signed with the shared IRIS_INTERNAL_SIGNING_KEY and
+/// verified by the Gateway when executing Engine tool calls (e.g., submitting
+/// a signal from a conversation).
+///
+/// Scopes are strings like "engine:signals:write" or "engine:decisions:read".
+/// The control plane must not persist a second copy of conversations, cases,
+/// or rankings; it stores only the mapping and entitlements.
+
+#[derive(Deserialize)]
+struct GrantIssueRequest {
+    project_id: Uuid,
+    scopes: Vec<String>,
+    #[serde(default = "default_grant_ttl")]
+    ttl_seconds: i64,
+}
+
+fn default_grant_ttl() -> i64 {
+    3600
+}
+
+#[actix_web::post("/v1/admin/grants")]
+async fn issue_grant(
+    request: HttpRequest,
+    app: web::Data<AppConfig>,
+    pool: web::Data<PgPool>,
+    body: web::Json<GrantIssueRequest>,
+) -> Result<HttpResponse, GatewayError> {
+    require_admin(&request, &app)?;
+    if body.scopes.is_empty() {
+        return Err(GatewayError::BadRequest(
+            "at least one scope is required".to_owned(),
+        ));
+    }
+    let project = load_project(pool.get_ref(), body.project_id).await?;
+    let token = iris_bot_internal::sign_grant(
+        &app.signing_key,
+        &project.id.to_string(),
+        &body.scopes,
+        body.ttl_seconds,
+    )
+    .map_err(|error| GatewayError::internal(error, "sign grant"))?;
+    Ok(HttpResponse::Ok().json(json!({
+        "grant": token,
+        "project_id": project.id,
+        "scopes": body.scopes,
+        "expires_in": body.ttl_seconds,
+    })))
+}
+
+/// Validates a grant token and returns its claims. Used by the Gateway when
+/// executing an Engine tool call that requires a scoped grant.
+async fn verify_grant(
+    app: &AppConfig,
+    token: &str,
+) -> Result<iris_bot_internal::GrantClaims, GatewayError> {
+    iris_bot_internal::verify_grant(&app.signing_key, token)
+        .map_err(|error| GatewayError::Unauthorized(error.to_string()))
+}
+
 // ── Turn engine ─────────────────────────────────────────────────────────────
 
 struct TurnOutcome {
@@ -2260,11 +2437,44 @@ fn sse(value: &Value) -> Result<web::Bytes, actix_web::Error> {
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 fn snippet(app: &AppConfig, project: &ProjectRow) -> String {
-    format!(
-        r#"<script src="{url}/widget.js" data-api-key="{key}" data-api-url="{url}" async></script>"#,
+    let brand = branding_config(project);
+    let mut attrs = format!(
+        r#"data-api-key="{key}" data-api-url="{url}""#,
         url = app.gateway_public_url,
         key = project.widget_key,
+    );
+    if let Some(name) = brand.get("name").and_then(Value::as_str) {
+        if !name.is_empty() && name != project.name {
+            attrs.push_str(&format!(r#" data-brand-name="{}""#, escape_html(name)));
+        }
+    }
+    if let Some(color) = brand.get("primaryColor").and_then(Value::as_str) {
+        if !color.is_empty() {
+            attrs.push_str(&format!(
+                r#" data-brand-primary-color="{}""#,
+                escape_html(color)
+            ));
+        }
+    }
+    if let Some(logo) = brand.get("logoUrl").and_then(Value::as_str) {
+        if !logo.is_empty() {
+            attrs.push_str(&format!(r#" data-brand-logo-url="{}""#, escape_html(logo)));
+        }
+    }
+    format!(
+        r#"<script src="{url}/widget.js" {attrs} async></script>"#,
+        url = app.gateway_public_url,
+        attrs = attrs,
     )
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 async fn load_project(pool: &PgPool, project_id: Uuid) -> Result<ProjectRow, GatewayError> {
@@ -2496,6 +2706,12 @@ mod tests {
             greeting: "Olá!".to_owned(),
             chat_rate_limit_per_minute: 60,
             visitor_rate_limit_per_minute: 20,
+            brand_name: String::new(),
+            brand_primary_color: String::new(),
+            brand_logo_url: String::new(),
+            brand_custom_css: None,
+            plan_id: None,
+            plan_managed: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }

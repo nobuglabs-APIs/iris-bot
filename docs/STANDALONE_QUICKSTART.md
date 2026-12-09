@@ -260,6 +260,55 @@ All admin routes use `x-gateway-admin-token` (or a Bearer admin token).
 | `GET /v1/admin/projects/{id}/usage` | Token metering and daily limit. |
 | `POST /v1/admin/projects/{id}/refresh` | Rebuild Engine case aggregates. |
 
+### Managed parity (optional, QuickBit Cloud or self-hosted operator)
+
+The same OSS stack supports managed LLM plans, white-label branding, and
+control-plane adapter contracts. They are completely optional — a standalone
+install works without them.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/admin/plans` | List managed LLM plans (fair-use budgets, model allowlists, cost rates). |
+| `PUT /v1/admin/plans/{id}` | Create or update a plan. |
+| `GET/PUT/DELETE /v1/admin/projects/{id}/plan` | Assign, view, or remove a plan from a project. |
+| `GET /v1/admin/projects/{id}/plan` | View plan entitlements, remaining budgets, and usage. |
+| `GET /v1/admin/grants` | Issue a scoped gateway grant (control-plane adapter). |
+| `GET /widget/branding/{project_id}` | Public endpoint: brand name, primary color, logo, custom CSS. |
+| `GET /v1/admin/projects/{id}/snippet` | Snippet now includes `data-brand-*` attributes for the widget. |
+
+Managed LLM plans add fair-use enforcement on top of the existing metering:
+- Daily and monthly token budgets with UTC reset.
+- Request rate (requests per minute) with `Retry-After` on 429.
+- Max tokens per response (clamped by the plan).
+- Model allowlist (case-insensitive, empty = no restriction).
+- Internal cost accounting (prompt/completion micros per 1k tokens).
+- Operator-owned managed provider credentials (`LLM_MANAGED_PROVIDER`, `LLM_MANAGED_API_KEY`,
+  `LLM_MANAGED_MODEL`, `LLM_MANAGED_BASE_URL`). Projects on a managed plan with
+  `managed: true` use these credentials instead of their own BYO key.
+
+White-label branding is stored per project and surfaced in the widget snippet
+and the `/widget/branding/{project_id}` endpoint:
+- `brand_name` — overrides the project name in the widget UI.
+- `brand_primary_color` — hex (`#RRGGBB`, `#RGB`) or CSS color name.
+- `brand_logo_url` — HTTPS logo URL.
+- `brand_custom_css` — raw CSS injected into the widget iframe.
+
+The control-plane adapter contract lets QuickBit Cloud (or any operator) issue
+short-lived **scoped gateway grants** that authorize narrow Engine operations
+(e.g., submitting a signal from a conversation) without sharing the Engine
+service key:
+```
+POST /v1/admin/grants
+{
+  "project_id": "...",
+  "scopes": ["engine:signals:write"],
+  "ttl_seconds": 3600
+}
+→ { "grant": "payload.signature", "scopes": [...], "expires_in": 3600 }
+```
+The grant is HMAC-SHA256 signed with `IRIS_INTERNAL_SIGNING_KEY` and verified
+by the Gateway when executing the scoped operation.
+
 ### Internal boundaries
 
 - The Gateway signs a turn token (HMAC-SHA256) scoped to one project and one

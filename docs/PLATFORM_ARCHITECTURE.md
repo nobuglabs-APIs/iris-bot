@@ -1,11 +1,13 @@
 # Iris-Bot platform architecture
 
-Status: architecture with an implemented standalone vertical slice. The Engine
-plane and the assistant plane (Gateway, Runtime, LLM Gateway, console) run
-together via `docker compose up`. The extensibility layer is implemented in the
-OSS core: per-project HTTP tools, project knowledge and taxonomy, MCP servers
-with tool grants and approvals, chat rate limits, and a durable audit trail.
-Managed parity and the shared product taxonomy remain roadmap items.
+Status: architecture with an implemented standalone vertical slice and managed
+parity. The Engine plane and the assistant plane (Gateway, Runtime, LLM Gateway,
+console) run together via `docker compose up`. The extensibility layer is
+implemented in the OSS core: per-project HTTP tools, project knowledge and
+taxonomy, MCP servers with tool grants and approvals, chat rate limits, and a
+durable audit trail. Managed parity (control-plane adapter, managed LLM plans
+with fair use and metering, white-label console, migration tooling) is
+implemented. The shared product taxonomy template library remains a roadmap item.
 This document is the source of truth for ownership and boundaries.
 
 ## What Iris-Bot is
@@ -303,6 +305,12 @@ depend on them.
 - **MCP registration**: transport, auth reference, capability allowlist.
 - **Control-plane adapter**: provision project, rotate keys, issue grants,
   report usage, map stable IDs.
+- **Managed LLM plan**: plan catalog, project assignment, fair-use budgets,
+  model allowlists, cost metering, managed provider resolution.
+- **White-label branding**: project brand name, primary color, logo URL, custom
+  CSS, widget snippet attributes.
+- **Scoped gateway grant**: issue/verify HMAC-signed grant with project-scoped
+  scopes and TTL.
 
 ## Roadmap
 
@@ -319,8 +327,14 @@ depend on them.
    MCP servers with tool grants and operator approvals, and Gateway chat rate
    limits per project and per visitor. Next: shared taxonomy template library,
    additional MCP transports, and approval delegation for managed hosts.
-5. **Managed parity** — QuickBit Cloud control-plane adapter, managed LLM plan
-   with fair use and metering, white-label console, migration tooling.
+5. **Managed parity (done)** — QuickBit Cloud control-plane adapter (scoped
+   gateway grants), managed LLM plans with fair-use limits (daily/monthly
+   tokens, request rate, max tokens per request), model allowlists, internal
+   cost metering (prompt/completion micros per 1k), operator-owned managed
+   provider credentials, white-label console (brand name, primary color, logo,
+   custom CSS per project), migration tooling (plan assignment, branding
+   config). Remaining: shared taxonomy template library, additional MCP
+   transports, approval delegation for managed hosts.
 
 ## Non-goals
 

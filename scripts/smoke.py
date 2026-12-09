@@ -46,11 +46,19 @@ GATEWAY = (
     or ENV.get("GATEWAY_PUBLIC_URL")
     or "http://localhost:8088"
 ).rstrip("/")
+LLM_GATEWAY = (
+    os.environ.get("LLM_GATEWAY_URL")
+    or ENV.get("LLM_GATEWAY_URL")
+    or "http://localhost:8082"
+).rstrip("/")
 CONSOLE_ORIGIN = os.environ.get("IRIS_CONSOLE_ORIGIN") or (
     f"http://localhost:{ENV.get('CONSOLE_PORT', '8080')}"
 )
 ADMIN_TOKEN = os.environ.get("GATEWAY_ADMIN_TOKEN") or ENV.get(
     "GATEWAY_ADMIN_TOKEN", "dev-gateway-admin-token-change-me"
+)
+LLM_ADMIN_TOKEN = os.environ.get("LLM_ADMIN_TOKEN") or ENV.get(
+    "LLM_ADMIN_TOKEN", "dev-llm-admin-token-change-me"
 )
 # Reachable from inside the Compose network. Override when running the smoke
 # test against a deployment where the console has a different hostname.
@@ -75,6 +83,27 @@ def request(
     if origin:
         merged["Origin"] = origin
     req = urllib.request.Request(url, data=payload, method=method, headers=merged)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            raw = response.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode(errors="replace")
+        raise RuntimeError(f"{method} {path} -> {error.code}: {detail}") from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"{method} {path} -> {error.reason}") from error
+
+
+def llm_request(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    timeout: float = 120.0,
+) -> dict:
+    url = f"{LLM_GATEWAY}{path}"
+    payload = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json", "x-llm-admin-token": LLM_ADMIN_TOKEN}
+    req = urllib.request.Request(url, data=payload, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             raw = response.read()
@@ -392,6 +421,73 @@ def main() -> int:
     if not rate_limited:
         raise SystemExit("Chat rate limit did not trigger")
     print("✓ chat rate limit enforced per visitor")
+
+    # ── White-label branding ──────────────────────────────────────────────
+    admin(
+        "PATCH",
+        f"/v1/admin/projects/{project_id}",
+        {
+            "brand_name": "Smoke Brand",
+            "brand_primary_color": "#ff6b35",
+            "brand_logo_url": "https://example.com/logo.svg",
+            "brand_custom_css": ":root { --accent: #ff6b35; }",
+        },
+    )
+    branding = admin("GET", f"/widget/branding/{project_id}")
+    assert branding.get("name") == "Smoke Brand"
+    assert branding.get("primaryColor") == "#ff6b35"
+    assert branding.get("logoUrl") == "https://example.com/logo.svg"
+    assert branding.get("customCss") == ":root { --accent: #ff6b35; }"
+    print("✓ white-label branding configured and fetched")
+
+    # Verify the snippet includes branding attributes
+    snippet_resp = admin("GET", f"/v1/admin/projects/{project_id}/snippet")
+    snippet = snippet_resp.get("snippet", "")
+    assert 'data-brand-name="Smoke Brand"' in snippet
+    assert 'data-brand-primary-color="#ff6b35"' in snippet
+    assert 'data-brand-logo-url="https://example.com/logo.svg"' in snippet
+    print("✓ widget snippet includes branding attributes")
+
+    # ── Managed LLM plan ──────────────────────────────────────────────────
+    plans = llm_request("GET", "/v1/admin/plans")
+    plan_list = plans.get("data", [])
+    starter = next((p for p in plan_list if p["id"] == "starter"), None)
+    if not starter:
+        raise SystemExit("Default 'starter' plan not found")
+    print(f"✓ managed plan catalog available ({len(plan_list)} plans)")
+
+    # Assign plan to project (standalone mode without managed provider)
+    llm_request(
+        "PUT",
+        f"/v1/admin/projects/{project_id}/plan",
+        {"plan_id": "starter"},
+    )
+    plan_assigned = llm_request("GET", f"/v1/admin/projects/{project_id}/plan")
+    assert plan_assigned.get("assigned") is True
+    assert plan_assigned.get("plan", {}).get("id") == "starter"
+    print("✓ managed plan assigned to project")
+
+    # Verify plan entitlements appear in usage endpoint
+    usage = admin("GET", f"/v1/admin/projects/{project_id}/usage")
+    plan_info = usage.get("plan")
+    assert plan_info is not None and plan_info.get("plan_id") == "starter"
+    print("✓ plan entitlements visible in usage endpoint")
+
+    # ── Control-plane adapter: scoped grants ─────────────────────────────
+    grant = admin(
+        "POST",
+        "/v1/admin/grants",
+        {
+            "project_id": project_id,
+            "scopes": ["engine:signals:write", "engine:decisions:read"],
+            "ttl_seconds": 3600,
+        },
+    )
+    grant_token = grant.get("grant")
+    if not grant_token:
+        raise SystemExit(f"Grant was not issued: {grant}")
+    assert grant.get("scopes") == ["engine:signals:write", "engine:decisions:read"]
+    print("✓ scoped gateway grant issued")
 
     demo_url = f"{CONSOLE_ORIGIN}/demo/?{urlencode({'apiUrl': GATEWAY, 'apiKey': widget_key})}"
     print("\nSmoke test passed. Inspect it in the console:")

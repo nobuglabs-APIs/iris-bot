@@ -57,14 +57,18 @@ walkthrough, provider configuration, and troubleshooting.
 - `services/iris-gateway/`: Rust conversation gateway. It owns conversations,
   SSE chat, origin policy, the read-only Engine tool catalogue, per-project HTTP
   tools, project knowledge and taxonomy, MCP servers with tool grants and
-  approvals, chat rate limits, tool-call audit, signal submission, and the admin
-  API used by the console.
+  approvals, chat rate limits, tool-call audit, signal submission, white-label
+  branding (brand name, primary color, logo, custom CSS per project), scoped
+  gateway grants for control-plane adapters, and the admin API used by the
+  console.
 - `services/iris-runtime/`: stateless Python turn runtime. It verifies a
   short-lived token, calls the LLM Gateway, and holds no provider or database
   credentials.
 - `services/llm-gateway/`: OpenAI-compatible Rust LLM gateway with BYO keys,
-  local providers, encrypted key storage, token metering, and optional daily
-  quotas.
+  local providers, encrypted key storage, token metering, optional daily quotas,
+  **managed LLM plans** (fair-use limits: daily/monthly tokens, request rate,
+  max tokens per request, model allowlists, internal cost metering),
+  operator-owned managed provider credentials, plan assignment per project.
 - `apps/console/`: self-hosted console for projects, provider setup, snippets,
   custom tools, knowledge and taxonomy, MCP servers and approvals, signals,
   conversations, audit, and ranked decisions. It also serves the demo storefront

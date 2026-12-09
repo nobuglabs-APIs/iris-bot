@@ -229,6 +229,9 @@
               <div><span>Project ID</span><strong id="widget-project"></strong></div>
               <div><span>Engine project</span><strong id="widget-engine"></strong></div>
               <div><span>Allowed origins</span><strong id="widget-origins"></strong></div>
+              <div><span>Brand name</span><strong id="widget-brand-name"></strong></div>
+              <div><span>Primary color</span><strong id="widget-brand-color"></strong></div>
+              <div><span>Logo URL</span><strong id="widget-brand-logo"></strong></div>
             </div>
           </article>
           <article class="card">
@@ -469,6 +472,23 @@
                   <input id="settings-visitor-rate" name="visitor_rate_limit_per_minute" type="number" min="1" max="10000" step="1" value="20" />
                 </label>
               </div>
+              <hr style="margin: 16px 0; border-color: var(--line);" />
+              <h4 style="margin: 0 0 12px; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.1em;">White-label branding</h4>
+              <p class="muted" style="margin: 0 0 16px; font-size: 13px;">
+                Override the widget appearance. Leave blank to use the project name and default theme.
+              </p>
+              <label>Brand name
+                <input id="settings-brand-name" name="brand_name" placeholder="Acme Storefront" maxlength="120" />
+              </label>
+              <label>Primary color (hex or CSS name)
+                <input id="settings-brand-color" name="brand_primary_color" placeholder="#8a6cff" maxlength="32" />
+              </label>
+              <label>Logo URL (https)
+                <input id="settings-brand-logo" name="brand_logo_url" placeholder="https://example.com/logo.svg" maxlength="512" />
+              </label>
+              <label>Custom CSS (optional)
+                <textarea id="settings-brand-css" name="brand_custom_css" rows="4" placeholder=":root { --accent: #ff6b35; }" maxlength="10000"></textarea>
+              </label>
               <div class="form-actions">
                 <button class="btn btn-primary" type="submit">Save settings</button>
               </div>

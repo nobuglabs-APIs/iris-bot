@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
+use url::Url;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, FromRow)]
@@ -19,6 +20,12 @@ pub struct ProjectRow {
     pub greeting: String,
     pub chat_rate_limit_per_minute: i32,
     pub visitor_rate_limit_per_minute: i32,
+    pub brand_name: String,
+    pub brand_primary_color: String,
+    pub brand_logo_url: String,
+    pub brand_custom_css: Option<String>,
+    pub plan_id: Option<String>,
+    pub plan_managed: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -37,6 +44,12 @@ pub struct ProjectView {
     pub greeting: String,
     pub chat_rate_limit_per_minute: i32,
     pub visitor_rate_limit_per_minute: i32,
+    pub brand_name: String,
+    pub brand_primary_color: String,
+    pub brand_logo_url: String,
+    pub brand_custom_css: Option<String>,
+    pub plan_id: Option<String>,
+    pub plan_managed: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -56,6 +69,12 @@ impl ProjectRow {
             greeting: self.greeting.clone(),
             chat_rate_limit_per_minute: self.chat_rate_limit_per_minute,
             visitor_rate_limit_per_minute: self.visitor_rate_limit_per_minute,
+            brand_name: self.brand_name.clone(),
+            brand_primary_color: self.brand_primary_color.clone(),
+            brand_logo_url: self.brand_logo_url.clone(),
+            brand_custom_css: self.brand_custom_css.clone(),
+            plan_id: self.plan_id.clone(),
+            plan_managed: self.plan_managed,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -81,6 +100,14 @@ pub struct CreateProject {
     pub chat_rate_limit_per_minute: Option<i32>,
     #[serde(default)]
     pub visitor_rate_limit_per_minute: Option<i32>,
+    #[serde(default)]
+    pub brand_name: Option<String>,
+    #[serde(default)]
+    pub brand_primary_color: Option<String>,
+    #[serde(default)]
+    pub brand_logo_url: Option<String>,
+    #[serde(default)]
+    pub brand_custom_css: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,6 +130,18 @@ pub struct UpdateProject {
     pub chat_rate_limit_per_minute: Option<i32>,
     #[serde(default)]
     pub visitor_rate_limit_per_minute: Option<i32>,
+    #[serde(default)]
+    pub brand_name: Option<String>,
+    #[serde(default)]
+    pub brand_primary_color: Option<String>,
+    #[serde(default)]
+    pub brand_logo_url: Option<String>,
+    #[serde(default)]
+    pub brand_custom_css: Option<String>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub plan_managed: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -413,4 +452,65 @@ pub fn default_system_prompt(project_name: &str) -> String {
 
 pub fn default_greeting() -> String {
     "Olá! Sou a Iris. Em que posso ajudar?".to_owned()
+}
+
+pub fn validate_brand_name(value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.chars().count() > 120 {
+        return Err("brand_name must contain at most 120 characters".to_owned());
+    }
+    Ok(())
+}
+
+pub fn validate_brand_color(value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    // Accept hex (#RRGGBB, #RGB) or CSS color names (basic check)
+    if trimmed.starts_with('#') {
+        let hex = &trimmed[1..];
+        if !matches!(hex.len(), 3 | 6) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(
+                "brand_primary_color must be a valid hex color (#RRGGBB or #RGB)".to_owned(),
+            );
+        }
+    } else if trimmed.chars().count() > 32 {
+        return Err("brand_primary_color must be a valid CSS color or hex".to_owned());
+    }
+    Ok(())
+}
+
+pub fn validate_brand_logo_url(value: &str) -> Result<(), String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let url = Url::parse(trimmed).map_err(|_| "brand_logo_url must be a valid URL".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("brand_logo_url must use http or https".to_owned());
+    }
+    Ok(())
+}
+
+pub fn validate_brand_custom_css(value: &str) -> Result<(), String> {
+    if value.chars().count() > 10_000 {
+        return Err("brand_custom_css must contain at most 10000 characters".to_owned());
+    }
+    Ok(())
+}
+
+pub fn validate_plan_id(value: &str) -> Result<String, String> {
+    let trimmed = value.trim().to_lowercase();
+    let valid = !trimmed.is_empty()
+        && trimmed.len() <= 48
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if !valid {
+        return Err(
+            "plan_id must contain 1 to 48 letters, digits, underscores, or hyphens".to_owned(),
+        );
+    }
+    Ok(trimmed)
 }

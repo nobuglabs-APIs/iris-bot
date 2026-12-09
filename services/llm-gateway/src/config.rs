@@ -1,5 +1,7 @@
+use crate::models::ProviderRow;
 use std::{env, io};
 use url::Url;
+use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Config {
@@ -12,6 +14,43 @@ pub struct Config {
     pub request_timeout_seconds: u64,
     pub cors_origins: Vec<String>,
     pub daily_token_limit: i64,
+    /// Operator-owned provider used by projects on a managed plan. Optional:
+    /// without it, managed assignments are rejected with a clear error and the
+    /// deployment stays BYO-key/local only.
+    pub managed_provider: Option<ManagedProvider>,
+}
+
+/// Provider credentials owned by the operator, never by a project. They are
+/// read from the environment at startup and are never persisted per project or
+/// returned by any endpoint.
+#[derive(Clone)]
+pub struct ManagedProvider {
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+    pub temperature: f64,
+    pub max_tokens: i32,
+}
+
+impl ManagedProvider {
+    /// Builds the effective provider row for a managed request. The model can
+    /// be narrowed per project through the plan's model override.
+    pub fn provider_row(&self, project_id: Uuid, model: &str) -> ProviderRow {
+        ProviderRow {
+            project_id,
+            provider: self.provider.clone(),
+            base_url: self.base_url.clone(),
+            model: if model.trim().is_empty() {
+                self.model.clone()
+            } else {
+                model.trim().to_owned()
+            },
+            api_key_enc: None,
+            temperature: self.temperature,
+            max_tokens: self.max_tokens,
+        }
+    }
 }
 
 impl Config {
@@ -64,8 +103,48 @@ impl Config {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(0)
                 .max(0),
+            managed_provider: managed_provider_from_env()?,
         })
     }
+}
+
+/// Reads the optional managed provider. `LLM_MANAGED_PROVIDER` enables the
+/// managed offer; the model and base URL default exactly like a BYO config.
+fn managed_provider_from_env() -> io::Result<Option<ManagedProvider>> {
+    let Some(provider) = env_value("LLM_MANAGED_PROVIDER") else {
+        return Ok(None);
+    };
+    let provider = crate::models::normalize_provider(&provider)
+        .map_err(|error| io::Error::other(format!("LLM_MANAGED_PROVIDER: {error}")))?;
+    let base_url = match env_value("LLM_MANAGED_BASE_URL") {
+        Some(value) => validate_base_url(&value)
+            .map_err(|error| io::Error::other(format!("LLM_MANAGED_BASE_URL: {error}")))?,
+        None => crate::models::default_base_url(&provider).to_owned(),
+    };
+    if provider != "mock" && base_url.is_empty() {
+        return Err(io::Error::other(
+            "LLM_MANAGED_BASE_URL is required for this managed provider",
+        ));
+    }
+    let model = env_value("LLM_MANAGED_MODEL").unwrap_or_else(|| match provider.as_str() {
+        "mock" => "mock-iris".to_owned(),
+        _ => String::new(),
+    });
+    if model.trim().is_empty() {
+        return Err(io::Error::other("LLM_MANAGED_MODEL is required"));
+    }
+    Ok(Some(ManagedProvider {
+        provider,
+        base_url,
+        model,
+        api_key: env_value("LLM_MANAGED_API_KEY"),
+        temperature: env_value("LLM_MANAGED_TEMPERATURE")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0.4),
+        max_tokens: env_value("LLM_MANAGED_MAX_TOKENS")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(800),
+    }))
 }
 
 fn env_value(key: &str) -> Option<String> {

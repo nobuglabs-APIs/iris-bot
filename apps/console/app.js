@@ -517,6 +517,9 @@
     $("#widget-project").textContent = project.id;
     $("#widget-engine").textContent = project.engine_project_id;
     $("#widget-origins").textContent = (project.allowed_origins || []).join(", ") || "not configured";
+    $("#widget-brand-name").textContent = project.brand_name || "(uses project name)";
+    $("#widget-brand-color").textContent = project.brand_primary_color || "(default)";
+    $("#widget-brand-logo").textContent = project.brand_logo_url || "(none)";
   }
 
   function renderSettings() {
@@ -529,6 +532,10 @@
     $("#settings-instructions").value = project.instructions || "";
     $("#settings-chat-rate").value = String(project.chat_rate_limit_per_minute ?? 60);
     $("#settings-visitor-rate").value = String(project.visitor_rate_limit_per_minute ?? 20);
+    $("#settings-brand-name").value = project.brand_name || "";
+    $("#settings-brand-color").value = project.brand_primary_color || "";
+    $("#settings-brand-logo").value = project.brand_logo_url || "";
+    $("#settings-brand-css").value = project.brand_custom_css || "";
   }
 
   async function saveSettings(event) {
@@ -555,6 +562,10 @@
           instructions: $("#settings-instructions").value.trim(),
           chat_rate_limit_per_minute: Number($("#settings-chat-rate").value || 60),
           visitor_rate_limit_per_minute: Number($("#settings-visitor-rate").value || 20),
+          brand_name: $("#settings-brand-name").value.trim(),
+          brand_primary_color: $("#settings-brand-color").value.trim(),
+          brand_logo_url: $("#settings-brand-logo").value.trim(),
+          brand_custom_css: $("#settings-brand-css").value.trim(),
         },
       });
       setMessage($("#settings-message"), "Settings saved.", "ok");

@@ -2,6 +2,7 @@ mod config;
 mod http;
 mod mock;
 mod models;
+mod plans;
 mod providers;
 
 use actix_cors::Cors;
