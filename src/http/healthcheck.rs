@@ -6,10 +6,11 @@ use std::{
 };
 
 pub(super) fn run() -> io::Result<()> {
-    let port = env::var("QUICKBITLIVE_PORT")
+    let port = env::var("IRIS_BOT_PORT")
+        .or_else(|_| env::var("QUICKBITLIVE_PORT"))
         .unwrap_or_else(|_| "8081".to_owned())
         .parse::<u16>()
-        .map_err(|_| io::Error::other("QUICKBITLIVE_PORT must be a valid port"))?;
+        .map_err(|_| io::Error::other("IRIS_BOT_PORT must be a valid port"))?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     probe(address)
 }
@@ -25,7 +26,7 @@ fn probe(address: SocketAddr) -> io::Result<()> {
     if status.starts_with("HTTP/1.1 200 ") || status.starts_with("HTTP/1.0 200 ") {
         Ok(())
     } else {
-        Err(io::Error::other("QuickBit Live API is not ready"))
+        Err(io::Error::other("Iris-Bot API is not ready"))
     }
 }
 

@@ -1,4 +1,4 @@
-/* QuickBit Mascot — IRIS Modular engine v3 (~4KB gzipped) */
+/* Iris-Bot Mascot — IRIS Modular engine v3 (~4KB gzipped) */
 (function () {
   'use strict';
 
@@ -597,7 +597,7 @@ var IrisRenderer = {
       ctx.restore();
     }
 
-    // ── Iconic Center QuickBit 'Q' Emblem ──────────────────────────────────
+    // ── Iconic Center Iris-Bot Emblem ──────────────────────────────────────
     ctx.save();
     var qX = 0, qY = 22, qR = 8.5;
     ctx.strokeStyle = '#ffffff';

@@ -26,7 +26,7 @@ struct PingResponse {
 #[get("/")]
 async fn root() -> impl Responder {
     web::Json(RootResponse {
-        name: "QuickBit Live Engine",
+        name: "Iris-Bot Engine",
         version: "0.2.0",
         status: "running",
     })
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({
-                "name": "QuickBit API",
+                "name": "Iris-Bot Engine",
                 "version": "0.2.0",
                 "status": "running"
             })

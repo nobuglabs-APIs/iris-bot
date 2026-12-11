@@ -1,0 +1,10 @@
+{
+  "ok": true,
+  "tool": "demo_order_lookup",
+  "order": {
+    "id": "A-1042",
+    "status": "shipped",
+    "carrier": "Iris Express",
+    "eta_days": 2
+  }
+}

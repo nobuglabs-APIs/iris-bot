@@ -48,8 +48,15 @@ async fn main() -> io::Result<()> {
     .execute(pool.get_ref())
     .await
     .map_err(|_| io::Error::other("failed to recover interrupted engine signals"))?;
+    sqlx::query(
+        "UPDATE engine_intelligence_refresh_jobs SET status = 'queued', updated_at = now() \
+         WHERE status = 'processing' AND updated_at < now() - interval '10 minutes'",
+    )
+    .execute(pool.get_ref())
+    .await
+    .map_err(|_| io::Error::other("failed to recover interrupted intelligence refreshes"))?;
     let app_config = web::Data::new(config.clone());
-    let engine_runtime = web::Data::new(http::EngineRuntime::from_env()?);
+    let engine_runtime = web::Data::new(http::EngineRuntime::from_env(&config)?);
     http::start_workers(
         pool.get_ref().clone(),
         engine_runtime.clone(),

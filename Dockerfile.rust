@@ -15,14 +15,14 @@ FROM debian:bookworm-slim AS runtime
 
 WORKDIR /app
 
-COPY --from=builder /app/target/release/quickbitlive-engine-api /usr/local/bin/quickbitlive-engine-api
+COPY --from=builder /app/target/release/iris-bot-engine-api /usr/local/bin/iris-bot-engine-api
 COPY static ./static
 
-ENV QUICKBITLIVE_HOST=0.0.0.0
-ENV QUICKBITLIVE_PORT=8081
+ENV IRIS_BOT_HOST=0.0.0.0
+ENV IRIS_BOT_PORT=8081
 
 EXPOSE 8081
 
 USER 10001:10001
 
-CMD ["quickbitlive-engine-api"]
+CMD ["iris-bot-engine-api"]

@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Iris-Bot Console</title>
+  <meta name="description" content="Self-hosted console for Iris-Bot: projects, assistant, signals, and ranked decisions." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">◈</span>
+      <div>
+        <strong>Iris-Bot</strong>
+        <span class="brand-sub">Console</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="connection-status" class="status status-offline"><span class="dot"></span> Not connected</span>
+      <button id="open-connection" class="btn btn-ghost" type="button">Connection</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section id="welcome" class="welcome">
+      <div class="welcome-card">
+        <p class="eyebrow">Standalone, self-hosted, open source</p>
+        <h1>Turn conversations into product decisions.</h1>
+        <p class="lead">
+          Iris-Bot combines a chat widget, a conversation gateway, a turn runtime, an
+          OpenAI-compatible LLM gateway, and a deterministic signal engine. Create a project,
+          configure a model, and paste one snippet.
+        </p>
+        <div class="welcome-actions">
+          <button id="welcome-connect" class="btn btn-primary" type="button">Connect to Gateway</button>
+          <a class="btn btn-ghost" href="https://github.com/NobugLabs-APIs/iris-bot" target="_blank" rel="noreferrer">Documentation</a>
+        </div>
+        <ol class="steps">
+          <li><strong>Create a project</strong> to get a widget key and an engine project.</li>
+          <li><strong>Choose a model</strong> — offline mock, your own API key, or a local Ollama server.</li>
+          <li><strong>Embed the widget</strong> and ask “what should I build next?”.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="shell" class="shell" hidden>
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <span class="sidebar-title">Projects</span>
+          <button id="new-project" class="btn btn-small" type="button">New</button>
+        </div>
+        <nav id="project-list" class="project-list" aria-label="Projects"></nav>
+        <div class="sidebar-foot">
+          <span id="gateway-label" class="muted small"></span>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="project-head">
+          <div>
+            <p class="eyebrow" id="project-engine-id">Engine project</p>
+            <h2 id="project-name">Project</h2>
+          </div>
+          <div class="project-head-actions">
+            <a id="demo-link" class="btn btn-ghost" target="_blank" rel="noreferrer">Open demo site</a>
+            <button id="refresh" class="btn" type="button">Refresh</button>
+          </div>
+        </header>
+
+        <nav class="tabs" aria-label="Sections">
+          <button class="tab active" data-tab="overview" type="button">Overview</button>
+          <button class="tab" data-tab="assistant" type="button">Assistant</button>
+          <button class="tab" data-tab="signals" type="button">Signals</button>
+          <button class="tab" data-tab="widget" type="button">Widget</button>
+          <button class="tab" data-tab="tools" type="button">Tools</button>
+          <button class="tab" data-tab="knowledge" type="button">Knowledge</button>
+          <button class="tab" data-tab="mcp" type="button">MCP</button>
+          <button class="tab" data-tab="settings" type="button">Settings</button>
+        </nav>
+
+        <section class="panel active" data-panel="overview">
+          <div class="kpis">
+            <article class="kpi"><span>Ranked decisions</span><strong id="kpi-decisions">0</strong></article>
+            <article class="kpi"><span>Cases</span><strong id="kpi-cases">0</strong></article>
+            <article class="kpi"><span>Signals</span><strong id="kpi-signals">0</strong></article>
+            <article class="kpi"><span>Conversations</span><strong id="kpi-conversations">0</strong></article>
+          </div>
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>What to build next</h3>
+                <span class="hint">Engine ranking</span>
+              </div>
+              <div id="decisions" class="stack"></div>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3>Recent conversations</h3>
+                <span class="hint">Gateway-owned history</span>
+              </div>
+              <div id="conversations" class="stack"></div>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Cases</h3>
+              <span class="hint">Clusters of related signals</span>
+            </div>
+            <div id="cases" class="stack"></div>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="assistant">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>LLM provider</h3>
+                <span id="llm-state" class="badge">Not configured</span>
+              </div>
+              <p class="muted">
+                Bring your own key, point to a local OpenAI-compatible server, or use the offline
+                mock for a fully local demo. Provider keys are encrypted by the LLM Gateway.
+              </p>
+              <form id="llm-form" class="form">
+                <label>Provider
+                  <select id="llm-provider" name="provider">
+                    <option value="mock">Mock (offline demo)</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="groq">Groq</option>
+                    <option value="ollama">Ollama / local</option>
+                    <option value="custom">Custom OpenAI-compatible</option>
+                  </select>
+                </label>
+                <label>Model
+                  <input id="llm-model" name="model" placeholder="mock-iris" required />
+                </label>
+                <label>Base URL
+                  <input id="llm-base-url" name="base_url" placeholder="https://api.openai.com/v1" />
+                </label>
+                <label>API key
+                  <input id="llm-api-key" name="api_key" type="password" autocomplete="off" placeholder="leave blank to keep the current key" />
+                </label>
+                <div class="form-row">
+                  <label>Temperature
+                    <input id="llm-temperature" name="temperature" type="number" min="0" max="2" step="0.1" value="0.4" />
+                  </label>
+                  <label>Max tokens
+                    <input id="llm-max-tokens" name="max_tokens" type="number" min="1" max="8192" value="800" />
+                  </label>
+                </div>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save provider</button>
+                  <button id="llm-test" class="btn" type="button">Test</button>
+                  <button id="llm-clear-key" class="btn btn-ghost" type="button">Clear stored key</button>
+                </div>
+                <p id="llm-message" class="message" role="status"></p>
+              </form>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3>Usage</h3>
+                <span class="hint">Metered internally</span>
+              </div>
+              <p class="muted">
+                The gateway records tokens and latency for every turn. Monthly plans may apply fair
+                use limits, but standalone installs meter without charging per token.
+              </p>
+              <div id="usage" class="usage"></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="panel" data-panel="signals">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>Send a test signal</h3>
+                <span class="hint">Goes through the Gateway</span>
+              </div>
+              <form id="signal-form" class="form">
+                <label>Content
+                  <textarea id="signal-content" name="content" rows="4" placeholder="The password reset button does nothing on mobile." required></textarea>
+                </label>
+                <label>Source
+                  <input id="signal-source" name="source" value="console" />
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Send signal</button>
+                </div>
+                <p id="signal-message" class="message" role="status"></p>
+              </form>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3>How the loop works</h3>
+              </div>
+              <ol class="flow">
+                <li>Conversation and widget events become signals.</li>
+                <li>The Engine clusters signals into cases.</li>
+                <li>Cases are ranked into decisions and recommendations.</li>
+                <li>The assistant calls read-only tools to explain the ranking.</li>
+              </ol>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Latest signals</h3>
+              <span class="hint">Newest first</span>
+            </div>
+            <div id="signals" class="stack"></div>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="widget">
+          <article class="card">
+            <div class="card-head">
+              <h3>Embed snippet</h3>
+              <button id="copy-snippet" class="btn btn-small" type="button">Copy</button>
+            </div>
+            <p class="muted">
+              The widget key only submits signals and starts chats. Origins are enforced by the
+              Gateway. The script is served by the Gateway itself, so no CDN is required.
+            </p>
+            <pre id="snippet" class="snippet"></pre>
+            <div class="meta-grid">
+              <div><span>Gateway</span><strong id="widget-gateway"></strong></div>
+              <div><span>Project ID</span><strong id="widget-project"></strong></div>
+              <div><span>Engine project</span><strong id="widget-engine"></strong></div>
+              <div><span>Allowed origins</span><strong id="widget-origins"></strong></div>
+              <div><span>Brand name</span><strong id="widget-brand-name"></strong></div>
+              <div><span>Primary color</span><strong id="widget-brand-color"></strong></div>
+              <div><span>Logo URL</span><strong id="widget-brand-logo"></strong></div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>Demo page</h3>
+            </div>
+            <p class="muted">
+              The demo storefront reads the widget key from the query string. Open it from here to
+              test the full flow without editing files.
+            </p>
+            <a id="demo-link-2" class="btn btn-primary" target="_blank" rel="noreferrer">Open demo storefront</a>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="tools">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>Custom HTTP tools</h3>
+                <span class="hint">Executed by the Gateway</span>
+              </div>
+              <p class="muted">
+                Give the assistant project-specific tools without forking the core. GET arguments
+                become query parameters; POST arguments become a JSON body. Header values are
+                encrypted at rest and are never shown again.
+              </p>
+              <div id="tools" class="stack"></div>
+              <p id="tools-message" class="message" role="status"></p>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3 id="tool-form-title">New tool</h3>
+                <button id="tool-reset" class="btn btn-small" type="button">New</button>
+              </div>
+              <form id="tool-form" class="form">
+                <input id="tool-id" type="hidden" />
+                <label>Name
+                  <input id="tool-name" name="name" placeholder="lookup_order" required maxlength="64" />
+                </label>
+                <label>Description
+                  <textarea id="tool-description" name="description" rows="3" placeholder="Look up an order by id and return its status." required maxlength="1000"></textarea>
+                </label>
+                <div class="form-row">
+                  <label>Method
+                    <select id="tool-method" name="method">
+                      <option value="GET">GET</option>
+                      <option value="POST">POST</option>
+                    </select>
+                  </label>
+                  <label>Timeout (ms)
+                    <input id="tool-timeout" name="timeout_ms" type="number" min="1000" max="30000" step="500" value="10000" />
+                  </label>
+                </div>
+                <label>URL
+                  <input id="tool-url" name="url" placeholder="https://api.example.com/orders" required />
+                </label>
+                <label>Parameters (JSON Schema)
+                  <textarea id="tool-parameters" name="parameters" rows="6" spellcheck="false">{
+  "type": "object",
+  "properties": {},
+  "required": []
+}</textarea>
+                </label>
+                <label>Headers (JSON, write-only)
+                  <textarea id="tool-headers" name="headers" rows="3" spellcheck="false" placeholder='{"Authorization": "Bearer ..."}'></textarea>
+                </label>
+                <label class="check">
+                  <input id="tool-enabled" name="enabled" type="checkbox" checked /> Enabled
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save tool</button>
+                  <button id="tool-test" class="btn" type="button">Test saved tool</button>
+                </div>
+                <p id="tool-form-message" class="message" role="status"></p>
+                <pre id="tool-test-result" class="snippet" hidden></pre>
+              </form>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Audit trail</h3>
+              <span class="hint">Latest tool calls</span>
+            </div>
+            <div id="audit" class="stack"></div>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="knowledge">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>Knowledge base</h3>
+                <span class="hint">Injected into the system prompt</span>
+              </div>
+              <p class="muted">
+                Documents are matched against the visitor message and added to the prompt as trusted
+                reference material. Keep them short and factual.
+              </p>
+              <div id="knowledge" class="stack"></div>
+              <p id="knowledge-message" class="message" role="status"></p>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3 id="knowledge-form-title">New document</h3>
+                <button id="knowledge-reset" class="btn btn-small" type="button">New</button>
+              </div>
+              <form id="knowledge-form" class="form">
+                <input id="knowledge-id" type="hidden" />
+                <label>Title
+                  <input id="knowledge-title" name="title" placeholder="Shipping policy" required maxlength="200" />
+                </label>
+                <label>Content
+                  <textarea id="knowledge-content" name="content" rows="8" placeholder="Orders ship in two business days..." required></textarea>
+                </label>
+                <label class="check">
+                  <input id="knowledge-enabled" name="enabled" type="checkbox" checked /> Enabled
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save document</button>
+                </div>
+                <p id="knowledge-form-message" class="message" role="status"></p>
+              </form>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Taxonomy</h3>
+              <span class="hint">Project-specific categories</span>
+            </div>
+            <p class="muted">
+              Declare the categories this project speaks in. The assistant uses them to classify
+              issues and to keep its vocabulary consistent with the host product.
+            </p>
+            <form id="taxonomy-form" class="form">
+              <label>Categories (JSON array)
+                <textarea id="taxonomy-json" name="taxonomy" rows="8" spellcheck="false">[
+  { "name": "checkout", "description": "Cart, payment, and order placement.", "keywords": ["cart", "payment"] }
+]</textarea>
+              </label>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Save taxonomy</button>
+              </div>
+              <p id="taxonomy-message" class="message" role="status"></p>
+            </form>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="mcp">
+          <div class="grid two">
+            <article class="card">
+              <div class="card-head">
+                <h3>MCP servers</h3>
+                <span class="hint">Streamable HTTP</span>
+              </div>
+              <p class="muted">
+                Register a Model Context Protocol server. The Gateway discovers its tools and keeps
+                credentials encrypted. The demo stack ships one at
+                <code>http://mcp-demo:8091/mcp</code>.
+              </p>
+              <div id="mcp-servers" class="stack"></div>
+              <p id="mcp-message" class="message" role="status"></p>
+            </article>
+            <article class="card">
+              <div class="card-head">
+                <h3 id="mcp-form-title">New MCP server</h3>
+                <button id="mcp-reset" class="btn btn-small" type="button">New</button>
+              </div>
+              <form id="mcp-form" class="form">
+                <input id="mcp-id" type="hidden" />
+                <label>Name
+                  <input id="mcp-name" name="name" placeholder="demo" required maxlength="24" />
+                </label>
+                <label>URL
+                  <input id="mcp-url" name="url" placeholder="http://mcp-demo:8091/mcp" required />
+                </label>
+                <label>Headers (JSON, write-only)
+                  <textarea id="mcp-headers" name="headers" rows="3" spellcheck="false" placeholder='{"Authorization": "Bearer ..."}'></textarea>
+                </label>
+                <label class="check">
+                  <input id="mcp-enabled" name="enabled" type="checkbox" checked /> Enabled
+                </label>
+                <div class="form-actions">
+                  <button class="btn btn-primary" type="submit">Save server</button>
+                </div>
+                <p id="mcp-form-message" class="message" role="status"></p>
+              </form>
+            </article>
+          </div>
+          <article class="card">
+            <div class="card-head">
+              <h3>Tool grants</h3>
+              <span class="hint">Enable tools and require approval</span>
+            </div>
+            <p class="muted">
+              Only enabled tools reach the assistant. Tools that require approval wait for an
+              operator decision in this console before they run.
+            </p>
+            <div id="mcp-tools" class="stack"></div>
+          </article>
+          <article class="card">
+            <div class="card-head">
+              <h3>Approval queue</h3>
+              <span class="hint">Pending tool calls</span>
+            </div>
+            <div id="approvals" class="stack"></div>
+          </article>
+        </section>
+
+        <section class="panel" data-panel="settings">
+          <article class="card">
+            <div class="card-head">
+              <h3>Project settings</h3>
+            </div>
+            <form id="settings-form" class="form">
+              <label>Name
+                <input id="settings-name" name="name" required />
+              </label>
+              <label>Allowed origins (comma separated)
+                <input id="settings-origins" name="allowed_origins" placeholder="http://localhost:8080" />
+              </label>
+              <label>Assistant name
+                <input id="settings-assistant" name="assistant_name" />
+              </label>
+              <label>Greeting
+                <input id="settings-greeting" name="greeting" />
+              </label>
+              <label>System prompt
+                <textarea id="settings-prompt" name="system_prompt" rows="6"></textarea>
+              </label>
+              <label>Host instructions
+                <textarea id="settings-instructions" name="instructions" rows="4" placeholder="Rules the assistant must follow for this project."></textarea>
+              </label>
+              <div class="form-row">
+                <label>Chat rate limit (per minute)
+                  <input id="settings-chat-rate" name="chat_rate_limit_per_minute" type="number" min="1" max="10000" step="1" value="60" />
+                </label>
+                <label>Visitor rate limit (per minute)
+                  <input id="settings-visitor-rate" name="visitor_rate_limit_per_minute" type="number" min="1" max="10000" step="1" value="20" />
+                </label>
+              </div>
+              <hr style="margin: 16px 0; border-color: var(--line);" />
+              <h4 style="margin: 0 0 12px; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.1em;">White-label branding</h4>
+              <p class="muted" style="margin: 0 0 16px; font-size: 13px;">
+                Override the widget appearance. Leave blank to use the project name and default theme.
+              </p>
+              <label>Brand name
+                <input id="settings-brand-name" name="brand_name" placeholder="Acme Storefront" maxlength="120" />
+              </label>
+              <label>Primary color (hex or CSS name)
+                <input id="settings-brand-color" name="brand_primary_color" placeholder="#8a6cff" maxlength="32" />
+              </label>
+              <label>Logo URL (https)
+                <input id="settings-brand-logo" name="brand_logo_url" placeholder="https://example.com/logo.svg" maxlength="512" />
+              </label>
+              <label>Custom CSS (optional)
+                <textarea id="settings-brand-css" name="brand_custom_css" rows="4" placeholder=":root { --accent: #ff6b35; }" maxlength="10000"></textarea>
+              </label>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Save settings</button>
+              </div>
+              <p id="settings-message" class="message" role="status"></p>
+            </form>
+          </article>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="connection-dialog" class="dialog">
+    <form id="connection-form" method="dialog" class="form">
+      <div class="card-head">
+        <h2>Connect to the Gateway</h2>
+        <button class="icon-btn" value="cancel" aria-label="Close" type="submit">×</button>
+      </div>
+      <p class="muted">
+        Use the Gateway public URL and the admin token from your <code>.env</code> file
+        (<code>GATEWAY_ADMIN_TOKEN</code>). The token stays in this browser's local storage.
+      </p>
+      <label>Gateway URL
+        <input id="gateway-url" name="gateway" placeholder="http://localhost:8088" required />
+      </label>
+      <label>Admin token
+        <input id="gateway-token" name="token" type="password" autocomplete="off" required />
+      </label>
+      <div class="form-actions">
+        <button class="btn btn-primary" value="connect" type="submit">Connect</button>
+        <button id="disconnect" class="btn btn-ghost" value="cancel" type="button">Disconnect</button>
+      </div>
+      <p id="connection-message" class="message" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="project-dialog" class="dialog">
+    <form id="project-form" method="dialog" class="form">
+      <div class="card-head">
+        <h2>New project</h2>
+        <button class="icon-btn" value="cancel" aria-label="Close" type="submit">×</button>
+      </div>
+      <p class="muted">
+        This creates an Engine project and a Gateway project. The widget key is generated once and
+        stored locally by the Engine.
+      </p>
+      <label>Project name
+        <input id="project-name-input" name="name" placeholder="Acme Storefront" required maxlength="120" />
+      </label>
+      <label>Allowed origins (comma separated)
+        <input id="project-origins-input" name="allowed_origins" value="http://localhost:8080" />
+      </label>
+      <label>Assistant name
+        <input id="project-assistant-input" name="assistant_name" value="Iris" maxlength="60" />
+      </label>
+      <label>Greeting
+        <input id="project-greeting-input" name="greeting" value="Olá! Sou a Iris. Em que posso ajudar?" maxlength="300" />
+      </label>
+      <label>System prompt (optional)
+        <textarea id="project-prompt-input" name="system_prompt" rows="4" placeholder="Leave blank to use the default Iris prompt."></textarea>
+      </label>
+      <div class="form-actions">
+        <button class="btn btn-primary" value="create" type="submit">Create project</button>
+      </div>
+      <p id="project-message" class="message" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="conversation-dialog" class="dialog wide">
+    <div class="form">
+      <div class="card-head">
+        <h2>Conversation</h2>
+        <button id="close-conversation" class="icon-btn" aria-label="Close" type="button">×</button>
+      </div>
+      <div id="conversation-messages" class="transcript"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve QuickBit Live Engine.
+Thanks for helping improve Iris-Bot.
 
 - Keep Rust and widget changes compatible with documented public contracts.
 - Avoid committing API keys, credentials, database exports, customer data, or

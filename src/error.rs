@@ -5,6 +5,7 @@ use std::fmt;
 pub enum ApiError {
     Unauthorized(String),
     Forbidden(String),
+    Conflict(String),
     TooManyRequests(String),
     NotFound(String),
     Unprocessable(String),
@@ -22,6 +23,7 @@ impl fmt::Display for ApiError {
         match self {
             Self::Unauthorized(detail)
             | Self::Forbidden(detail)
+            | Self::Conflict(detail)
             | Self::TooManyRequests(detail)
             | Self::NotFound(detail)
             | Self::Unprocessable(detail) => formatter.write_str(detail),
@@ -35,6 +37,7 @@ impl ResponseError for ApiError {
         match self {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unprocessable(_) => StatusCode::UNPROCESSABLE_ENTITY,
